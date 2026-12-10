@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7fb">
+    <title>LSD — Team tracker</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="holiday-snow" aria-hidden="true"></div>
+    <main class="auth-screen" id="auth-screen">
+      <section class="auth-card">
+        <div class="auth-brand"><img class="brand-logo" src="/team-logo.png" alt=""><strong>LSD</strong></div>
+        <span class="eyebrow">TEAM WORKSPACE</span>
+        <h1 id="auth-heading">Welcome back</h1>
+        <p id="auth-description">Sign in to see your team and today's work.</p>
+        <form id="auth-form">
+          <label>Name<input name="name" id="auth-name" required minlength="2" maxlength="60" autocomplete="username" placeholder="Your name"></label>
+          <label id="auth-invite-field" hidden><span>Team invitation code</span><input name="inviteCode" id="auth-invite-code" type="password" maxlength="128" autocomplete="off" placeholder="Ask your team admin for the code"></label>
+          <label id="auth-reset-field" hidden>One-time reset code<input name="resetToken" id="auth-reset-token" maxlength="128" autocomplete="off" placeholder="Code from your team admin"></label>
+          <p class="form-note auth-reset-help" id="auth-reset-help" hidden>Ask your team admin for a one-time reset code. Admins can generate one with <code>npm run reset-password -- "Your Name"</code>. Codes expire after 15 minutes.</p>
+          <label><span id="auth-password-label">Password</span><input name="password" id="auth-password" type="password" required minlength="10" maxlength="200" autocomplete="current-password" placeholder="At least 10 characters"></label>
+          <label id="auth-confirm-field" hidden><span>Confirm password</span><input name="confirmPassword" id="auth-confirm-password" type="password" minlength="10" maxlength="200" autocomplete="new-password" placeholder="Enter your password again"></label>
+          <button class="button button-primary auth-submit" id="auth-submit" type="submit">Sign in</button>
+        </form>
+        <p class="auth-error" id="auth-error" role="alert"></p>
+        <p class="auth-switch"><span id="auth-switch-prompt">New to LSD?</span> <button type="button" class="link-button" id="auth-mode-toggle">Create an account</button></p>
+        <p class="auth-switch" id="auth-forgot-prompt"><button type="button" class="link-button" id="auth-forgot-toggle">Forgot your password?</button></p>
+      </section>
+    </main>
+    <div class="app-shell" id="app-shell" hidden>
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#" aria-label="LSD team tracker">
+          <img class="brand-logo" src="/team-logo.png" alt="">
+          <span>LSD</span>
+        </a>
+        <div class="workspace-switcher">
+          <img class="workspace-logo" src="/team-logo.png" alt="">
+          <span class="workspace-copy"><strong>LSD Team</strong><small>Workspace</small></span>
+          <span class="chevron">⌄</span>
+        </div>
+        <div class="nav-label">WORKSPACE</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          <button class="nav-item active" data-view="dashboard"><span class="nav-icon">⌂</span>Overview</button>
+          <button class="nav-item" data-view="tasks"><span class="nav-icon">▤</span>My tasks<span class="nav-count" id="open-task-count">0</span></button>
+          <button class="nav-item" data-view="projects"><span class="nav-icon">▦</span>Projects</button>
+          <button class="nav-item" data-view="calendar"><span class="nav-icon">▣</span>Calendar</button>
+        </nav>
+        <div class="nav-label nav-label-spaced">TRACKING</div>
+        <nav class="main-nav" aria-label="Tracking navigation">
+          <button class="nav-item" data-view="attendance"><span class="nav-icon">◷</span>Attendance</button>
+          <button class="nav-item" data-view="time"><span class="nav-icon">◴</span>Time tracking</button>
+          <button class="nav-item" data-view="performance"><span class="nav-icon">↗</span>Performance</button>
+          <button class="nav-item" data-view="team"><span class="nav-icon">♧</span>Team</button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="help-card">
+            <span class="help-spark">✦</span>
+            <strong>Make it a great week</strong>
+            <p>Small wins add up. Keep your team in sync.</p>
+            <button type="button" class="text-button" data-view-link="team">Meet your team <span>→</span></button>
+          </div>
+          <button class="profile-button" type="button" data-action="logout" aria-label="Sign out">
+            <span class="avatar avatar-indigo">AS</span>
+            <span class="profile-copy"><strong>Alex Silva</strong><small>Team member</small></span>
+            <span class="profile-dots" title="Sign out">↪</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <button class="mobile-menu" id="mobile-menu" aria-label="Toggle navigation">☰</button>
+          <div class="breadcrumbs"><span>LSD Team</span><span class="breadcrumb-divider">/</span><strong id="current-section">Overview</strong></div>
+          <div class="topbar-actions">
+            <label class="search-box">
+              <span aria-hidden="true">⌕</span>
+              <input id="global-search" type="search" placeholder="Search anything..." autocomplete="off">
+              <kbd>⌘ K</kbd>
+            </label>
+            <button class="icon-button theme-button" id="theme-button" type="button" title="Switch to dark mode" aria-label="Switch to dark mode" aria-pressed="false">☾</button>
+            <button class="icon-button notification-button" id="notification-button" title="Enable browser reminders" aria-label="Enable browser reminders">♧<i></i></button>
+            <button class="top-avatar" id="top-avatar" type="button" data-action="edit-profile" title="Edit profile photo" aria-label="Edit profile photo">AS</button>
+          </div>
+        </header>
+
+        <div class="page-content" id="page-content"></div>
+      </main>
+    </div>
+
+    <dialog id="task-dialog" class="form-dialog">
+      <form method="dialog" id="task-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">WORK ITEM</span><h2>Create a task</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Task name<input name="title" required maxlength="100" placeholder="What needs to get done?"></label>
+        <div class="form-row">
+          <label>Project<select name="project" id="task-project"></select></label>
+          <label>Due date<input name="due" type="date" required></label>
+        </div>
+        <div class="form-row">
+          <label>Assignee<select name="assignee" id="task-assignee"></select></label>
+          <label>Priority<select name="priority"><option>Medium</option><option>High</option><option>Low</option></select></label>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" name="reminder"> Remind me about this task in the browser</label>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Create task</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="event-dialog" class="form-dialog">
+      <form method="dialog" id="event-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">CALENDAR</span><h2>Add an event</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Event name<input name="title" required maxlength="100" placeholder="e.g. Design review"></label>
+        <div class="form-row">
+          <label>Date<input name="date" type="date" required></label>
+          <label>Time<input name="time" type="time" required value="10:00"></label>
+        </div>
+        <label>Type<select name="type"><option>Meeting</option><option>Deadline</option><option>Focus time</option><option>Out of office</option></select></label>
+        <label class="checkbox-row"><input type="checkbox" name="reminder" checked> Enable browser reminder</label>
+        <p class="form-note">WhatsApp reminders can be opened from an event after it is saved. Automatic WhatsApp sending needs an official WhatsApp Business integration.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Add event</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="group-event-dialog" class="form-dialog">
+      <form method="dialog" id="group-event-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">SHARED CALENDAR</span><h2>Create a group event</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Event name<input name="title" required maxlength="100" placeholder="e.g. Weekly team meeting"></label>
+        <div class="form-row">
+          <label>Date<input name="date" type="date" required></label>
+          <label>Time<input name="time" type="time" required value="10:00"></label>
+        </div>
+        <label>Type<select name="type"><option>Meeting</option><option>Planning</option><option>Deadline</option><option>Focus time</option><option>Out of office</option><option>Other</option></select></label>
+        <p class="form-note">The event is added to everyone’s calendar. Online teammates receive an in-app alert; browser alerts require notifications to be enabled.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Notify team</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="current-work-dialog" class="form-dialog">
+      <form method="dialog" id="current-work-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">TEAM STATUS</span><h2>Update your current work</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Projects<input name="projects" maxlength="300" placeholder="e.g. Website refresh, Client portal"></label>
+        <label>What are you working on now?<textarea name="currentTask" maxlength="500" rows="4" placeholder="Describe your current task"></textarea></label>
+        <p class="form-note">This information is shared with your teammates on the home page and Team page.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Save status</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="member-detail-dialog" class="form-dialog member-detail-dialog">
+      <div class="dialog-heading">
+        <div><span class="eyebrow">TEAM MEMBER</span><h2 id="member-detail-heading">Member details</h2></div>
+        <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+      </div>
+      <div id="member-detail-content"></div>
+    </dialog>
+
+    <dialog id="profile-dialog" class="form-dialog profile-dialog">
+      <form method="dialog" id="profile-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">YOUR PROFILE</span><h2>Profile photo</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <div class="profile-avatar-preview" id="profile-avatar-preview"></div>
+        <label>Choose a photo<input id="profile-avatar-file" type="file" accept="image/jpeg,image/png,image/webp"></label>
+        <p class="form-note">JPG, PNG, or WebP. Photos are resized before sharing with your team.</p>
+        <div class="dialog-actions">
+          <button class="button button-quiet" type="button" data-action="remove-profile-photo">Remove photo</button>
+          <button class="button button-quiet" type="button" data-dialog-close>Cancel</button>
+          <button class="button button-primary" type="submit">Save photo</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="time-dialog" class="form-dialog">
+      <form method="dialog" id="time-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">TIMESHEET</span><h2>Add time entry</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>What did you work on?<input name="description" required maxlength="100" placeholder="e.g. Client onboarding"></label>
+        <div class="form-row">
+          <label>Project<select name="project" id="time-project"></select></label>
+          <label>Hours<input name="hours" type="number" min="0.25" max="24" step="0.25" value="1" required></label>
+        </div>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Save entry</button></div>
+      </form>
+    </dialog>
+    <dialog id="leave-dialog" class="form-dialog">
+      <form method="dialog" id="leave-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">TEAM CALENDAR</span><h2>Plan leave</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Leave date<input name="date" type="date" required></label>
+        <label>Optional note<input name="note" maxlength="160" placeholder="e.g. Annual leave"></label>
+        <p class="form-note">Your teammates can see this on the shared calendar. Your status changes to On leave automatically on that date.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Save leave</button></div>
+      </form>
+    </dialog>
+    <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  </body>
+</html>

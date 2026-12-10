@@ -1,0 +1,16 @@
+{
+  "name": "lsd-team-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LSD team presence and daily work tracker",
+  "scripts": {
+    "start": "node server.js",
+    "reset-password": "node server.js reset-password"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
