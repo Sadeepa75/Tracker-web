@@ -16,11 +16,30 @@ npm start
 
 Open `http://localhost:3000`, create an account, and have each team member create their own account on the same server.
 
+## Deploy for free with Cloudflare Workers and Supabase
+
+This option runs the Node-compatible Worker on Cloudflare and connects it to Supabase PostgreSQL through Hyperdrive. Cloudflare lists Hyperdrive as available on Free and Paid plans. The Workers Free plan has a 100,000-request daily limit and a 10 ms CPU limit; the app polls for team updates about every 15 seconds, so estimate usage for your team size. Cloudflare's public plan details do not guarantee whether account verification will ask for a payment card.
+
+1. In Supabase, enable the `pgcrypto` extension in the `extensions` schema (Database → Extensions). Create a Cloudflare account and a Hyperdrive configuration from the dashboard. Use the Supabase PostgreSQL **Session pooler** connection details, and enter the connection string only in Cloudflare.
+2. Copy the Hyperdrive configuration ID into `wrangler.jsonc`, replacing `REPLACE_WITH_HYPERDRIVE_ID`.
+3. From this project folder, run `npm ci`, then `npx wrangler login`.
+4. Deploy with `npm run deploy:cloudflare`. Wrangler uploads the frontend from `public` and the Worker API.
+5. Add the team invite code as a Worker secret with `npx wrangler secret put REGISTRATION_CODE`. Generate it locally with the command below; do not put it in GitHub or `wrangler.jsonc`.
+6. Open the Worker URL and check `/api/health`; it should return `{"ok":true}`. Register members using the invite code.
+
+The Worker creates its required PostgreSQL tables in Supabase on the first API request. The `pgcrypto` extension must already be enabled for password hashing. This Supabase project starts empty; local SQLite data is not imported automatically. Leave the `HYPERDRIVE` ID in `wrangler.jsonc` as a non-secret identifier, but never commit the connection string or invite code.
+
+For example, generate a registration code locally with:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(24).toString('base64url'))"
+```
+
 ## Deploy for free with Supabase and Render
 
 The app uses local SQLite by default. When `DATABASE_URL` is set, it creates and uses the shared PostgreSQL schema in Supabase instead. Existing local SQLite data is not copied automatically.
 
-1. Create a Supabase project and copy its PostgreSQL **Session pooler** connection string from the dashboard's **Connect** dialog. Use Session mode for Render's long-running Node server; do not use Transaction mode.
+1. Create a Supabase project and enable the `pgcrypto` extension in the `extensions` schema (Database → Extensions). Copy its PostgreSQL **Session pooler** connection string from the dashboard's **Connect** dialog. Use Session mode for Render's long-running Node server; do not use Transaction mode.
 2. Push this project to a private GitHub repository. The `data` folder is ignored by Git and should stay private.
 3. In Render, choose **New → Blueprint** and connect the repository. Render reads `render.yaml` to build with `npm ci` and start with `npm start`.
 4. Enter the Supabase connection string as `DATABASE_URL`. Set `REGISTRATION_CODE` to a random code of at least 16 characters and share it only with team members. The production server will not start if either value is missing.

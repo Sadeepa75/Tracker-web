@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const { createDatabase } = require("./database");
 
 const ROOT = __dirname;
+const STATIC_ROOT = path.join(ROOT, "public");
 const DB_PATH = process.env.LSD_DB_PATH
   ? path.resolve(process.env.LSD_DB_PATH)
   : path.join(ROOT, "data", "lsd-tracker.sqlite");
@@ -58,6 +59,38 @@ function dateRange(from, to) {
 
 function hashToken(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+async function postgresPasswordHash(password, database) {
+  const result = await database.prepare(`
+    SELECT 'pgcrypto-bcrypt$' ||
+      extensions.crypt(encode(extensions.digest(?, 'sha256'), 'hex'), extensions.gen_salt('bf', 12)) AS hash
+  `).get(password);
+  if (!result?.hash) throw new Error("PostgreSQL password hashing is unavailable.");
+  return result.hash;
+}
+
+async function hashPasswordForExistingAccount(password, salt, database) {
+  return process.env.DATABASE_URL
+    ? postgresPasswordHash(password, database)
+    : crypto.scryptSync(password, salt, 64).toString("hex");
+}
+
+async function verifyPassword(password, salt, storedHash, database) {
+  if (String(storedHash || "").startsWith("pgcrypto-bcrypt$")) {
+    const hash = storedHash.slice("pgcrypto-bcrypt$".length);
+    const result = await database.prepare(`
+      SELECT extensions.crypt(encode(extensions.digest(?, 'sha256'), 'hex'), ?) = ? AS verified
+    `).get(password, hash, hash);
+    return result?.verified === true;
+  }
+  if (!storedHash && process.env.DATABASE_URL) {
+    await postgresPasswordHash(password, database);
+    return false;
+  }
+  const candidateHash = crypto.scryptSync(password, salt, 64);
+  const expectedHash = Buffer.from(storedHash || "", "hex");
+  return expectedHash.length === candidateHash.length && crypto.timingSafeEqual(candidateHash, expectedHash);
 }
 
 function parseCookies(header = "") {
@@ -312,7 +345,7 @@ async function issuePasswordResetCode(name) {
   if (normalizedName.length < 2 || normalizedName.length > 60) {
     throw new Error('Usage: npm run reset-password -- "Member Name"');
   }
-  const user = await database.prepare("SELECT id, name FROM users WHERE LOWER(name) = LOWER(?)").get(normalizedName);
+  const user = await database.prepare("SELECT id, name, password_hash FROM users WHERE LOWER(name) = LOWER(?)").get(normalizedName);
   if (!user) throw new Error(`No account exists with the name "${normalizedName}".`);
 
   const token = crypto.randomBytes(32).toString("base64url");
@@ -328,8 +361,8 @@ async function issuePasswordResetCode(name) {
 function serveStatic(request, response) {
   const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
   const requestedPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
-  const filePath = path.resolve(ROOT, `.${requestedPath}`);
-  if (!filePath.startsWith(`${ROOT}${path.sep}`) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+  const filePath = path.resolve(STATIC_ROOT, `.${requestedPath}`);
+  if (!filePath.startsWith(`${STATIC_ROOT}${path.sep}`) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     sendError(response, 404, "Not found.");
     return;
   }
@@ -384,7 +417,7 @@ async function handleApi(request, response, url) {
     }
 
     const salt = crypto.randomBytes(16).toString("hex");
-    const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
+    const passwordHash = await hashPasswordForExistingAccount(password, salt, database);
     await database.transaction(async transaction => {
       await transaction.prepare("UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?")
         .run(salt, passwordHash, user.id);
@@ -424,7 +457,9 @@ async function handleApi(request, response, url) {
         return;
       }
       const salt = crypto.randomBytes(16).toString("hex");
-      const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
+      const passwordHash = process.env.DATABASE_URL
+        ? await postgresPasswordHash(password, database)
+        : crypto.scryptSync(password, salt, 64).toString("hex");
       try {
         const result = await database.prepare("INSERT INTO users(name, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id")
           .get(name, salt, passwordHash, new Date().toISOString());
@@ -444,9 +479,7 @@ async function handleApi(request, response, url) {
     }
 
     const user = await database.prepare("SELECT id, name, avatar, password_salt, password_hash FROM users WHERE LOWER(name) = LOWER(?)").get(name);
-    const candidateHash = crypto.scryptSync(password, user?.password_salt || "lsd-invalid-login-salt", 64);
-    const expectedHash = user ? Buffer.from(user.password_hash, "hex") : Buffer.alloc(64);
-    const passwordMatches = crypto.timingSafeEqual(candidateHash, expectedHash);
+    const passwordMatches = await verifyPassword(password, user?.password_salt || "lsd-invalid-login-salt", user?.password_hash || "", database);
     if (!user || !passwordMatches) {
       recordLoginFailure(address);
       sendError(response, 401, "Name or password is incorrect.");
