@@ -33,7 +33,17 @@ let calendarReport = null;
 let calendarReportRange = "";
 let calendarLoadError = "";
 let calendarRequestId = 0;
+let reportPeriod = "week";
+let reportScope = "team";
+let reportAnchorDate = toDateKey(new Date());
+let reportSlide = 0;
+let presentationReport = null;
+let presentationReportRange = "";
+let presentationReportError = "";
+let presentationReportRequestId = 0;
 let groupEvents = [];
+let lmsStatus = null;
+let lmsStatusLoading = false;
 let leaveDays = [];
 let profileAvatarDraft = "";
 let timerSeconds = 0;
@@ -41,9 +51,13 @@ let timerStartedAt = null;
 let toastTimeout;
 
 const page = document.getElementById("page-content");
+const dashboardAd = document.getElementById("dashboard-ad");
+const dashboardAdFrame = document.getElementById("dashboard-ad-frame");
+const adViewport = window.matchMedia("(max-width: 850px)");
+let activeAdFormat = "";
 const sectionTitles = {
-  dashboard: "Overview", tasks: "My tasks", projects: "Projects", calendar: "Calendar",
-  attendance: "Attendance", time: "Time tracking", performance: "Performance", team: "Team"
+  dashboard: "Overview", tasks: "Project tasks", projects: "Projects", calendar: "Calendar",
+  attendance: "Attendance", reports: "Reports", time: "Time tracking", performance: "Performance", team: "Team"
 };
 const colors = { indigo: "#7770da", peach: "#e99170", blue: "#5c91c5", green: "#43a882", pink: "#c775a1" };
 
@@ -134,7 +148,8 @@ function memberFor(name) {
     online: false,
     onLeave: false,
     todayHours: 0,
-    report: ""
+    report: "",
+    availabilityStatus: "Available"
   };
 }
 function initialsFor(name) {
@@ -235,11 +250,15 @@ function setTeamMembers(members) {
 async function refreshSharedData(shouldRender = true) {
   const reportInput = document.getElementById("daily-report-text");
   const reportDraft = reportInput && document.activeElement === reportInput ? reportInput.value : null;
-  const [teamData, dayData] = await Promise.all([
+  const [teamData, dayData, projectData, taskData] = await Promise.all([
     apiRequest("/api/team"),
-    apiRequest("/api/work/today")
+    apiRequest("/api/work/today"),
+    apiRequest("/api/projects"),
+    apiRequest("/api/tasks")
   ]);
   workday = dayData;
+  state.projects = projectData.projects;
+  state.tasks = taskData.tasks;
   state.attendance = dayData.sessions.map(session => ({
     id: session.id,
     date: toDateKey(new Date(session.startedAt)),
@@ -255,11 +274,33 @@ async function refreshSharedData(shouldRender = true) {
     }
   }
 }
+async function migrateLegacyWorkspace() {
+  const migrationKey = `${STORAGE_KEY}:shared-work-migrated:${currentUser.id}`;
+  if (localStorage.getItem(migrationKey) === "done") return;
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+  if (!projects.length && !tasks.length) {
+    localStorage.setItem(migrationKey, "done");
+    return;
+  }
+  try {
+    await apiRequest("/api/workspace/migrate", {
+      method: "POST",
+      body: JSON.stringify({ projects, tasks })
+    });
+    localStorage.setItem(migrationKey, "done");
+  } catch (error) {
+    console.error("Could not import previously saved projects and tasks.", error);
+    showToast("Saved local projects/tasks could not be shared yet; they remain saved in this browser.");
+  }
+}
 function startPresenceStream() {
   if (eventSource) eventSource.close();
   eventSource = new EventSource("/api/events");
   eventSource.addEventListener("team-updated", () => {
-    refreshSharedData().catch(error => {
+    refreshSharedData().then(() => {
+      if (activeView === "reports") loadPresentationReport();
+    }).catch(error => {
       console.error("Could not refresh team status.", error);
       showToast("Could not update team status. Check your connection.");
     });
@@ -297,6 +338,7 @@ function startPresenceStream() {
   eventSource.addEventListener("session-expired", () => {
     eventSource.close();
     currentUser = null;
+    updateDashboardAd();
     document.getElementById("app-shell").hidden = true;
     document.getElementById("auth-screen").hidden = false;
     showAuthError("Your session expired. Please sign in again.");
@@ -311,6 +353,7 @@ async function enterApp(user) {
   currentUser = user;
   state = loadState(currentUser.id);
   try {
+    await migrateLegacyWorkspace();
     await refreshSharedData(false);
   } catch (error) {
     currentUser = null;
@@ -332,6 +375,7 @@ async function enterApp(user) {
   document.getElementById("app-shell").hidden = false;
   startPresenceStream();
   render();
+  loadLmsStatus();
 }
 async function startApp() {
   try {
@@ -372,7 +416,7 @@ function taskRow(task) {
   const overdue = task.status !== "Done" && due < new Date(new Date().toDateString());
   const assigned = memberFor(task.assignee);
   return `<div class="task-row" data-search="${escapeHTML(`${task.title} ${task.project} ${task.assignee}`.toLowerCase())}">
-    <button class="task-check ${task.status === "Done" ? "done" : ""}" data-complete="${task.id}" aria-label="${task.status === "Done" ? "Reopen" : "Complete"} ${escapeHTML(task.title)}">${task.status === "Done" ? "✓" : ""}</button>
+    <button class="task-check ${task.status === "Done" ? "done" : ""}" data-complete="${task.id}" ${task.isMember ? "" : "disabled"} aria-label="${task.status === "Done" ? "Reopen" : "Complete"} ${escapeHTML(task.title)}">${task.status === "Done" ? "✓" : ""}</button>
     <div><div class="task-title">${escapeHTML(task.title)}</div><div class="task-meta">${escapeHTML(task.project)} <span>·</span>${avatar(assigned.initials, assigned.color, assigned.avatar)}<span>${escapeHTML(assigned.name.split(" ")[0])}</span></div></div>
     <div><span class="priority ${escapeHTML(task.priority)}">${escapeHTML(task.priority)}</span><div class="task-date ${overdue ? "overdue" : ""}" style="margin-top:5px;text-align:right">${overdue ? "Overdue · " : ""}${formatShortDate(task.due)}</div></div>
   </div>`;
@@ -385,8 +429,8 @@ function progressRow(project) {
   return `<div class="progress-row"><span>${escapeHTML(project.name)}</span><div class="progress-track"><div class="progress-fill" style="width:${project.progress}%"></div></div><strong>${project.progress}%</strong></div>`;
 }
 function teamOverviewRow(person) {
-  const presenceClass = person.onLeave ? "on-leave" : person.online ? "online" : "";
-  const status = person.onLeave ? "On leave" : person.online ? person.workStartedAt ? "Working" : "Online" : "Offline";
+  const presenceClass = person.onLeave ? "on-leave" : person.availabilityStatus === "On a short break" ? "on-break" : person.online ? "online" : "";
+  const status = person.onLeave ? "On leave" : person.availabilityStatus === "On a short break" ? "On a short break" : person.online ? person.workStartedAt ? "Working" : "Online" : "Offline";
   return `<button class="team-overview-row" type="button" data-member-id="${person.id}">
     ${avatar(person.initials, person.color, person.avatar)}
     <span class="team-overview-copy"><strong>${escapeHTML(person.name)}</strong><small>${escapeHTML(person.currentTask || person.projects || "No current work shared")}</small></span>
@@ -394,13 +438,62 @@ function teamOverviewRow(person) {
     <strong class="team-overview-hours">${Number(person.todayHours || 0).toFixed(1)}h</strong>
   </button>`;
 }
+async function loadLmsStatus() {
+  if (!currentUser || lmsStatusLoading) return;
+  lmsStatusLoading = true;
+  try {
+    lmsStatus = await apiRequest("/api/lms-status");
+  } catch (error) {
+    lmsStatus = { configured: true, error: error.message, monitors: [] };
+  } finally {
+    lmsStatusLoading = false;
+  }
+  if (activeView === "dashboard") {
+    const panel = document.getElementById("lms-status-panel");
+    if (panel) panel.outerHTML = lmsStatusPanel();
+  }
+}
+function lmsStatusRow(monitor) {
+  const labels = { up: "Up", down: "Down", paused: "Paused", pending: "Checking", unknown: "Unknown" };
+  const since = monitor.since ? `${monitor.status === "down" ? "Down" : "Since"} ${new Date(monitor.since).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "";
+  const uptime = monitor.uptimeMonth !== null ? `${monitor.uptimeMonth.toFixed(2)}% · 30 days` : "";
+  const detail = [uptime, since].filter(Boolean).join(" · ");
+  return `<div class="lms-status-row ${escapeHTML(monitor.status)}"><span class="lms-dot" aria-hidden="true"></span><span class="lms-copy"><strong>${escapeHTML(monitor.name)}</strong><small>${escapeHTML(detail || monitor.url)}</small></span><span class="lms-badge">${labels[monitor.status] || "Unknown"}</span></div>`;
+}
+function lmsStatusPanel() {
+  let body;
+  let summary = "Live status from UptimeRobot";
+  if (!lmsStatus) {
+    body = `<div class="empty-state">Loading LMS status…</div>`;
+  } else if (!lmsStatus.configured) {
+    body = `<div class="empty-state">UptimeRobot is not connected. Set UPTIMEROBOT_API_KEY on the server.</div>`;
+  } else if (lmsStatus.error && !lmsStatus.monitors.length) {
+    body = `<div class="empty-state">${escapeHTML(lmsStatus.error)}</div>`;
+  } else if (!lmsStatus.monitors.length) {
+    body = `<div class="empty-state">No monitors found in UptimeRobot.</div>`;
+  } else {
+    const down = lmsStatus.monitors.filter(monitor => monitor.status === "down").length;
+    const up = lmsStatus.monitors.filter(monitor => monitor.status === "up").length;
+    summary = `${down ? `${down} down · ` : ""}${up} of ${lmsStatus.monitors.length} up${lmsStatus.checkedAt ? ` · updated ${new Date(lmsStatus.checkedAt).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : ""}${lmsStatus.stale ? " · showing last known status" : ""}`;
+    body = lmsStatus.monitors.map(lmsStatusRow).join("");
+  }
+  return `<section class="panel" id="lms-status-panel"><div class="panel-heading"><div><h2>LMS status</h2><p>${escapeHTML(summary)}</p></div></div><div class="lms-status-list">${body}</div></section>`;
+}
+function greetingForNow() {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return "Good morning";
+  if (hour >= 12 && hour < 17) return "Good afternoon";
+  if (hour >= 17 && hour < 21) return "Good evening";
+  return "Good night";
+}
 function renderDashboard() {
   const openTasks = state.tasks.filter(task => task.status !== "Done");
   const completed = state.tasks.length ? Math.round((state.tasks.length - openTasks.length) / state.tasks.length * 100) : 0;
   const teamHours = people.reduce((sum, person) => sum + Number(person.todayHours || 0), 0);
   const todayEvents = rangeEvents(toDateKey(new Date()), "9999-12-31").slice(0, 3);
   const recent = [...state.tasks].sort((a, b) => a.due.localeCompare(b.due)).slice(0, 4);
-  return `${heading(`Good morning, ${escapeHTML(currentUser.name)} <span aria-hidden="true">✦</span>`, "Here’s what’s happening with your team today.", `<button class="button button-soft" data-action="edit-work-status">Set current work</button><button class="button button-quiet" data-action="add-group-event">＋ Group event</button><button class="button button-primary" data-action="add-task">＋ New task</button>`)}
+  const breakAction = currentUser.availabilityStatus === "On a short break" ? "End break" : "Take a short break";
+  return `${heading(`${greetingForNow()}, ${escapeHTML(currentUser.name)} <span aria-hidden="true">✦</span>`, "Here’s what’s happening with your team today.", `<button class="button button-soft" data-action="toggle-break">${breakAction}</button><button class="button button-soft" data-action="edit-work-status">Set current work</button><button class="button button-quiet" data-action="add-group-event">＋ Group event</button><button class="button button-primary" data-action="add-task">＋ New task</button>`)}
     <section class="stats-grid">
       ${statCard("Open tasks", openTasks.length, `<strong>${state.tasks.filter(t => t.status === "In progress").length} in progress</strong> across your team`, "▤")}
       ${statCard("Projects on track", state.projects.filter(p => p.status === "On track").length, `of ${state.projects.length} active projects`, "▦")}
@@ -413,6 +506,7 @@ function renderDashboard() {
         <section class="panel"><div class="panel-heading"><div><h2>Project progress</h2><p>How your active work is shaping up</p></div><button class="link-button" data-view-link="projects">All projects →</button></div><div class="progress-list">${state.projects.map(progressRow).join("")}</div></section>
       </div>
       <div>
+        ${lmsStatusPanel()}
         <section class="panel"><div class="panel-heading"><div><h2>Upcoming</h2><p>Events and deadlines on your calendar</p></div><button class="link-button" data-view-link="calendar">Calendar →</button></div><div class="agenda-list">${todayEvents.length ? todayEvents.map(agendaItem).join("") : `<div class="empty-state">Nothing scheduled. Enjoy the breathing room.</div>`}</div></section>
         <section class="panel"><div class="panel-heading"><div><h2>Team pulse</h2><p>Everyone’s status · select a member for details</p></div><button class="link-button" data-view-link="team">Meet team →</button></div><div class="team-overview-list">${people.length ? people.map(teamOverviewRow).join("") : `<div class="empty-state">No team members yet.</div>`}</div></section>
       </div>
@@ -420,13 +514,13 @@ function renderDashboard() {
 }
 function renderTasks() {
   const tasks = state.tasks.filter(task => taskFilter === "All" || task.status === taskFilter);
-  return `${heading("My tasks", "Keep track of priorities and move work forward.", `<button class="button button-primary" data-action="add-task">＋ New task</button>`)}
+  return `${heading("Project tasks", "Shared tasks from every team project. Join a project to add or update its tasks.", `<button class="button button-primary" data-action="add-task">＋ New task</button>`)}
     <section class="panel">
       <div class="toolbar"><div class="filter-tabs">${["All", "To-do", "In progress", "Review", "Done"].map(filter => `<button class="filter-tab ${taskFilter === filter ? "active" : ""}" data-filter="${filter}">${filter}</button>`).join("")}</div><span class="page-subtitle">${tasks.length} tasks</span></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>TASK</th><th>PROJECT</th><th>ASSIGNEE</th><th>DUE DATE</th><th>PRIORITY</th><th>STATUS</th><th></th></tr></thead><tbody>${tasks.length ? tasks.map(task => {
         const person = memberFor(task.assignee);
         const overdue = task.status !== "Done" && new Date(`${task.due}T12:00:00`) < new Date(new Date().toDateString());
-        return `<tr data-search="${escapeHTML(`${task.title} ${task.project} ${task.assignee}`.toLowerCase())}"><td><button class="task-check ${task.status === "Done" ? "done" : ""}" data-complete="${task.id}" aria-label="Toggle task completion">${task.status === "Done" ? "✓" : ""}</button> <span class="table-main">${escapeHTML(task.title)}</span></td><td>${escapeHTML(task.project)}</td><td><span class="assignee-cell">${avatar(person.initials, person.color, person.avatar)}${escapeHTML(person.name)}</span></td><td style="${overdue ? "color:#df696e" : ""}">${formatShortDate(task.due)}${overdue ? " · overdue" : ""}</td><td><span class="priority ${escapeHTML(task.priority)}">${escapeHTML(task.priority)}</span></td><td><span class="status-pill ${task.status.replaceAll(" ", "-")}">${escapeHTML(task.status)}</span></td><td><button class="mini-action" data-whatsapp="${task.id}" data-kind="task">WhatsApp</button></td></tr>`;
+        return `<tr data-search="${escapeHTML(`${task.title} ${task.project} ${task.assignee}`.toLowerCase())}"><td><button class="task-check ${task.status === "Done" ? "done" : ""}" data-complete="${task.id}" ${task.isMember ? "" : "disabled"} aria-label="Toggle task completion">${task.status === "Done" ? "✓" : ""}</button> <span class="table-main">${escapeHTML(task.title)}</span></td><td>${escapeHTML(task.project)}</td><td><span class="assignee-cell">${avatar(person.initials, person.color, person.avatar)}${escapeHTML(person.name)}</span></td><td style="${overdue ? "color:#df696e" : ""}">${formatShortDate(task.due)}${overdue ? " · overdue" : ""}</td><td><span class="priority ${escapeHTML(task.priority)}">${escapeHTML(task.priority)}</span></td><td><select class="select-small task-status-select" data-task-status="${task.id}" ${task.isMember ? "" : "disabled"}>${["To-do", "In progress", "Review", "Done"].map(status => `<option ${task.status === status ? "selected" : ""}>${status}</option>`).join("")}</select></td><td><button class="mini-action" data-whatsapp="${task.id}" data-kind="task">WhatsApp</button></td></tr>`;
       }).join("") : `<tr><td colspan="7"><div class="empty-state">No tasks in this view.</div></td></tr>`}</tbody></table></div>
     </section>`;
 }
@@ -435,8 +529,14 @@ function renderProjects() {
     <div class="project-grid">${state.projects.length ? state.projects.map((project, index) => `<article class="project-card" data-search="${escapeHTML(`${project.name} ${project.description}`.toLowerCase())}">
       <div class="project-top"><span class="project-mark">${["✦", "◉", "▣"][index % 3]}</span><span class="project-status">● ${escapeHTML(project.status)}</span></div>
       <h3>${escapeHTML(project.name)}</h3><p>${escapeHTML(project.description)}</p>
-      <div class="project-meta"><span>${project.tasks} tasks</span><span>Due ${escapeHTML(project.due)}</span></div><div class="progress-track"><div class="progress-fill" style="width:${project.progress}%"></div></div>
-      <div class="project-members">${project.members.map(initials => { const person = people.find(p => p.initials === initials) || people[0]; return avatar(initials, person?.color, person?.avatar); }).join("")}</div>
+      <div class="project-meta"><span>${project.tasks} tasks · ${project.members.length} members</span><span>${project.progress}% complete</span></div><div class="progress-track"><div class="progress-fill" style="width:${project.progress}%"></div></div>
+      <div class="project-members">${project.members.slice(0, 6).map(member => {
+        const person = memberFor(member.name);
+        return `<span title="${escapeHTML(member.name)}">${avatar(initialsFor(member.name), person.color, member.avatar)}</span>`;
+      }).join("")}</div>
+      <div class="project-actions">${project.isMember
+        ? `<button class="button button-soft button-small" data-project-task="${project.id}">＋ Add task</button><button class="button button-quiet button-small" data-leave-project="${project.id}">Leave project</button>`
+        : `<button class="button button-primary button-small" data-join-project="${project.id}">Join project</button>`}</div>
     </article>`).join("") : `<div class="empty-state">No projects yet. Create one to get started.</div>`}</div>`;
 }
 function eventCard(event) {
@@ -528,9 +628,128 @@ function renderCalendarReport(range) {
   </details>`).join("");
   return `<section class="panel calendar-report">
     <div class="panel-heading"><div><h2>Work report</h2><p>${escapeHTML(calendarRangeLabel())} · shared team activity</p></div><button class="button button-quiet" data-action="download-report">Download CSV</button></div>
-    <div class="report-stats">${statCard("Team hours", Number(calendarReport.totalHours).toFixed(1), "tracked in this period", "◴")}${statCard("Work sessions", calendarReport.totalSessions, "recorded", "✓")}${statCard("Daily reports", calendarReport.reportCount, "submitted", "▤")}${statCard("Group events", calendarReport.groupEventCount, "scheduled", "▣")}</div>
+    <div class="report-stats">${statCard("Team hours", Number(calendarReport.totalHours).toFixed(1), "tracked in this period", "◴")}${statCard("Work sessions", calendarReport.totalSessions, "recorded", "✓")}${statCard("Daily reports", calendarReport.reportCount, "submitted", "▤")}${statCard("Tasks completed", calendarReport.tasksCompleted, "during this period", "✓")}${statCard("Group events", calendarReport.groupEventCount, "scheduled", "▣")}</div>
     <div class="report-member-list">${reportRows || `<div class="empty-state">No team members to report.</div>`}</div>
   </section>`;
+}
+function reportDateRange() {
+  const anchor = new Date(`${reportAnchorDate}T12:00:00`);
+  let from;
+  let to;
+  if (reportPeriod === "day") {
+    from = anchor;
+    to = anchor;
+  } else if (reportPeriod === "week") {
+    from = new Date(anchor);
+    from.setDate(from.getDate() - from.getDay());
+    to = new Date(from);
+    to.setDate(to.getDate() + 6);
+  } else if (reportPeriod === "month") {
+    from = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+    to = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
+  } else {
+    from = new Date(anchor.getFullYear(), 0, 1);
+    to = new Date(anchor.getFullYear(), 11, 31);
+  }
+  return { from: toDateKey(from), to: toDateKey(to) };
+}
+function reportRangeLabel(range) {
+  if (reportPeriod === "day") return formatLongDate(range.from);
+  if (reportPeriod === "month") return new Date(`${range.from}T12:00:00`).toLocaleDateString("en", { month: "long", year: "numeric" });
+  if (reportPeriod === "year") return range.from.slice(0, 4);
+  const options = { month: "short", day: "numeric", year: "numeric" };
+  const start = new Date(`${range.from}T12:00:00`).toLocaleDateString("en", options);
+  const end = new Date(`${range.to}T12:00:00`).toLocaleDateString("en", options);
+  return `${start} – ${end}`;
+}
+async function loadPresentationReport() {
+  const range = reportDateRange();
+  const rangeKey = `${range.from}:${range.to}`;
+  const requestId = ++presentationReportRequestId;
+  presentationReport = null;
+  presentationReportError = "";
+  presentationReportRange = rangeKey;
+  render();
+  try {
+    const query = new URLSearchParams(range);
+    const result = await apiRequest(`/api/reports/range?${query}`);
+    if (requestId !== presentationReportRequestId) return;
+    presentationReport = result;
+    render();
+  } catch (error) {
+    if (requestId !== presentationReportRequestId) return;
+    console.error("Could not load the presentation report.", error);
+    presentationReportError = error.message;
+    render();
+  }
+}
+function reportMembers() {
+  if (!presentationReport) return [];
+  return presentationReport.members.filter(member => reportScope === "team" || Number(member.id) === currentUser.id);
+}
+function renderReportSlide() {
+  const range = reportDateRange();
+  const members = reportMembers();
+  const isTeam = reportScope === "team";
+  const titlePrefix = isTeam ? "Team" : "My";
+  const periodName = { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" }[reportPeriod];
+  const hours = isTeam ? Number(presentationReport.totalHours) : Number(members[0]?.hours || 0);
+  const sessions = isTeam ? Number(presentationReport.totalSessions) : Number(members[0]?.sessions || 0);
+  const tasks = isTeam ? Number(presentationReport.tasksCompleted) : Number(members[0]?.tasksCompleted || 0);
+  const updates = members.reduce((sum, member) => sum + member.reports.length, 0);
+  const workDays = members.reduce((sum, member) => sum + member.workDays, 0);
+  const slideTitles = ["Overview", isTeam ? "Team progress" : "Your progress", "Daily updates"];
+  let content = "";
+  if (reportSlide === 0) {
+    content = `<div class="report-cover">
+      <span class="eyebrow">${escapeHTML(periodName.toUpperCase())} PRESENTATION · ${isTeam ? "TEAM" : "PERSONAL"}</span>
+      <h2>${escapeHTML(titlePrefix)} ${escapeHTML(periodName.toLowerCase())} update</h2>
+      <p>${escapeHTML(reportRangeLabel(range))} · A clear snapshot of work, progress, and updates.</p>
+      <div class="report-presentation-stats">
+        ${statCard("Hours tracked", hours.toFixed(1), isTeam ? "across the team" : "your tracked work", "◴")}
+        ${statCard("Work sessions", sessions, isTeam ? "team sessions" : "your sessions", "✓")}
+        ${statCard("Tasks completed", tasks, isTeam ? "by team members" : "assigned to you", "▤")}
+        ${statCard("Daily updates", updates, isTeam ? "shared by the team" : "shared by you", "✦")}
+      </div>
+      <div class="report-cover-footer"><span>${isTeam ? `${members.length} team ${members.length === 1 ? "member" : "members"}` : `${workDays} work days`}</span>${isTeam ? `<span>${Number(presentationReport.groupEventCount)} team events</span>` : ""}</div>
+    </div>`;
+  } else if (reportSlide === 1) {
+    content = `<div class="report-people-grid">${members.map(member => `<article class="report-person-card">
+      <div class="report-person-heading">${avatar(initialsFor(member.name), member.color || "indigo", member.avatar)}<div><strong>${escapeHTML(member.name)}</strong><small>${member.workDays} work days · ${member.reports.length} updates</small></div></div>
+      <div class="report-person-stats"><span><strong>${Number(member.hours).toFixed(1)}h</strong>Hours</span><span><strong>${member.sessions}</strong>Sessions</span><span><strong>${member.tasksCompleted || 0}</strong>Tasks done</span></div>
+      ${!isTeam && member.reports.length ? `<p class="report-featured-note">${escapeHTML(member.reports[0].summary || "No note added.")}</p>` : ""}
+    </article>`).join("") || `<div class="empty-state">No report data for this period.</div>`}</div>`;
+  } else {
+    const notes = members.flatMap(member => member.reports.map(report => ({ ...report, name: member.name })))
+      .sort((left, right) => right.date.localeCompare(left.date));
+    content = `<div class="report-updates">${notes.length ? notes.map(note => `<article class="report-update-card"><div><strong>${escapeHTML(note.name)}</strong><time>${formatShortDate(note.date)}</time></div><p>${escapeHTML(note.summary || "No notes added.")}</p></article>`).join("") : `<div class="empty-state">No daily updates were shared during this period.</div>`}</div>`;
+  }
+  return `<section class="report-slide" aria-live="polite">
+    <div class="report-slide-heading"><div><span class="eyebrow">SLIDE ${reportSlide + 1} OF 3</span><h2>${escapeHTML(slideTitles[reportSlide])}</h2></div><span class="report-slide-range">${escapeHTML(reportRangeLabel(range))}</span></div>
+    ${content}
+  </section>`;
+}
+function renderReports() {
+  const range = reportDateRange();
+  const rangeKey = `${range.from}:${range.to}`;
+  const periodOptions = [["day", "Daily"], ["week", "Weekly"], ["month", "Monthly"], ["year", "Yearly"]];
+  let deck;
+  if (presentationReportError) {
+    deck = `<section class="panel report-error">Could not load this report: ${escapeHTML(presentationReportError)}</section>`;
+  } else if (!presentationReport || presentationReportRange !== rangeKey) {
+    deck = `<section class="panel report-loading">Preparing your presentation…</section>`;
+  } else {
+    deck = renderReportSlide();
+  }
+  return `${heading("Reports", "Present a team-wide update or focus on your own work.", `<button class="button button-quiet" data-action="download-presentation-report" ${presentationReport ? "" : "disabled"}>Download CSV</button>`)}
+    <section class="panel report-controls">
+      <div class="report-control-row"><div class="report-toggle" aria-label="Report period">${periodOptions.map(([key, label]) => `<button class="${reportPeriod === key ? "active" : ""}" data-report-period="${key}" aria-pressed="${reportPeriod === key}">${label}</button>`).join("")}</div>
+        <div class="report-toggle report-scope-toggle" aria-label="Report scope"><button class="${reportScope === "team" ? "active" : ""}" data-report-scope="team" aria-pressed="${reportScope === "team"}">Everyone</button><button class="${reportScope === "mine" ? "active" : ""}" data-report-scope="mine" aria-pressed="${reportScope === "mine"}">My report</button></div>
+      </div>
+      <div class="report-date-controls"><button class="calendar-nav-button" data-report-nav="-1" aria-label="Previous ${reportPeriod}">‹</button><button class="button button-quiet button-small" data-report-today>Current ${reportPeriod}</button><strong>${escapeHTML(reportRangeLabel(range))}</strong><button class="calendar-nav-button" data-report-nav="1" aria-label="Next ${reportPeriod}">›</button></div>
+    </section>
+    ${deck}
+    ${presentationReport && !presentationReportError ? `<nav class="report-presentation-nav" aria-label="Presentation slides"><button class="button button-quiet" data-report-slide="${Math.max(0, reportSlide - 1)}" ${reportSlide === 0 ? "disabled" : ""}>← Previous</button><div class="report-slide-tabs">${["Overview", reportScope === "team" ? "Team progress" : "Your progress", "Daily updates"].map((label, index) => `<button class="${reportSlide === index ? "active" : ""}" data-report-slide="${index}" aria-label="Slide ${index + 1}: ${label}" aria-pressed="${reportSlide === index}"><span></span>${label}</button>`).join("")}</div><button class="button button-primary" data-report-slide="${Math.min(2, reportSlide + 1)}" ${reportSlide === 2 ? "disabled" : ""}>Next →</button></nav>` : ""}`;
 }
 function renderCalendar() {
   const range = calendarDateRange();
@@ -597,9 +816,10 @@ function renderPerformance() {
     <section class="panel"><div class="panel-heading"><div><h2>Team goals</h2><p>Progress is a conversation starter, not a scorecard.</p></div></div>${state.goals.length ? state.goals.map(goal => `<div class="goal-row"><div class="goal-copy"><strong>${escapeHTML(goal.title)}</strong><small>${escapeHTML(goal.category)} · ${escapeHTML(goal.target)}</small></div><div class="progress-track"><div class="progress-fill" style="width:${goal.progress}%"></div></div><span class="goal-percent">${goal.progress}%</span></div>`).join("") : `<div class="empty-state">No goals yet. Add one to start tracking progress.</div>`}</section>`;
 }
 function renderTeam() {
-  return `${heading("Your team", "Live presence, projects, current work, hours, and daily updates.", `<button class="button button-soft" data-action="edit-work-status">Set current work</button>`)}<div class="team-grid">${people.map(person => {
-    const presenceClass = person.onLeave ? "on-leave" : person.online ? "online" : "";
-    const presenceText = person.onLeave ? "On leave" : person.online ? person.workStartedAt ? "Online · Working" : "Online" : "Offline";
+  const breakAction = currentUser.availabilityStatus === "On a short break" ? "End break" : "Take a short break";
+  return `${heading("Your team", "Live presence, projects, current work, hours, and daily updates.", `<button class="button button-soft" data-action="toggle-break">${breakAction}</button><button class="button button-soft" data-action="edit-work-status">Set current work</button>`)}<div class="team-grid">${people.map(person => {
+    const presenceClass = person.onLeave ? "on-leave" : person.availabilityStatus === "On a short break" ? "on-break" : person.online ? "online" : "";
+    const presenceText = person.onLeave ? "On leave" : person.availabilityStatus === "On a short break" ? "On a short break" : person.online ? person.workStartedAt ? "Online · Working" : "Online" : "Offline";
     const startText = person.workStartedAt ? `Started ${new Date(person.workStartedAt).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" })}` : "Not started";
     const sessions = (person.workSessions || []).map(session => {
       const start = new Date(session.startedAt).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" });
@@ -609,18 +829,25 @@ function renderTeam() {
     return `<article class="team-card team-card-selectable" data-member-id="${person.id}" role="button" tabindex="0" aria-label="View ${escapeHTML(person.name)} details"><div class="team-header">${avatar(person.initials, person.color, person.avatar)}<div style="flex:1"><strong>${escapeHTML(person.name)}</strong><small>${escapeHTML(startText)}</small></div><span class="team-presence ${presenceClass}">${presenceText}</span></div>
       <div class="team-detail"><span>Work time today</span><strong>${Number(person.todayHours || 0).toFixed(1)}h</strong></div>
       <div class="team-detail"><span>Start / end</span><strong>${escapeHTML(sessions || "No work session")}</strong></div>
-      <div class="team-current-work"><strong>Projects</strong><span>${escapeHTML(person.projects || "Not shared yet")}</span></div>
+      <div class="team-current-work"><strong>Projects</strong><span>${escapeHTML(memberProjectNames(person).join(", ") || "Not shared yet")}</span></div>
       <div class="team-current-work"><strong>Working on now</strong><span>${escapeHTML(person.currentTask || "Not shared yet")}</span></div>
       ${person.onLeave && person.leaveNote ? `<div class="leave-note" style="margin-top:9px">${escapeHTML(person.leaveNote)}</div>` : ""}
       <div class="team-report">${person.report ? escapeHTML(person.report) : "No daily report submitted yet."}</div></article>`;
   }).join("")}</div>`;
 }
+function memberProjectNames(person) {
+  const joined = state.projects
+    .filter(project => (project.members || []).some(member => Number(member.id) === Number(person.id)))
+    .map(project => project.name);
+  if (joined.length) return joined;
+  return String(person.projects || "").split(",").map(project => project.trim()).filter(Boolean);
+}
 function showMemberDetails(id) {
   const person = people.find(member => member.id === id);
   if (!person) return;
-  const presenceClass = person.onLeave ? "on-leave" : person.online ? "online" : "";
-  const presenceText = person.onLeave ? "On leave" : person.online ? person.workStartedAt ? "Online · Working" : "Online" : "Offline";
-  const projects = String(person.projects || "").split(",").map(project => project.trim()).filter(Boolean);
+  const presenceClass = person.onLeave ? "on-leave" : person.availabilityStatus === "On a short break" ? "on-break" : person.online ? "online" : "";
+  const presenceText = person.onLeave ? "On leave" : person.availabilityStatus === "On a short break" ? "On a short break" : person.online ? person.workStartedAt ? "Online · Working" : "Online" : "Offline";
+  const projects = memberProjectNames(person);
   const sessions = (person.workSessions || []).map(session => {
     const start = new Date(session.startedAt).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" });
     const end = session.endedAt ? new Date(session.endedAt).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" }) : "Now";
@@ -636,20 +863,48 @@ function showMemberDetails(id) {
   document.getElementById("member-detail-dialog").showModal();
 }
 function render() {
-  const renderers = { dashboard: renderDashboard, tasks: renderTasks, projects: renderProjects, calendar: renderCalendar, attendance: renderAttendance, time: renderTime, performance: renderPerformance, team: renderTeam };
+  const renderers = { dashboard: renderDashboard, tasks: renderTasks, projects: renderProjects, calendar: renderCalendar, attendance: renderAttendance, reports: renderReports, time: renderTime, performance: renderPerformance, team: renderTeam };
   page.innerHTML = renderers[activeView]();
+  updateDashboardAd();
   document.getElementById("current-section").textContent = sectionTitles[activeView];
   document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.view === activeView));
   document.getElementById("open-task-count").textContent = state.tasks.filter(task => task.status !== "Done").length;
   if (activeView === "time") updateTimerDisplay();
   applySearch();
 }
+function updateDashboardAd() {
+  const shouldShow = Boolean(currentUser) && activeView === "dashboard";
+  dashboardAd.hidden = !shouldShow;
+  if (!shouldShow) {
+    dashboardAdFrame.replaceChildren();
+    activeAdFormat = "";
+    return;
+  }
+
+  const format = adViewport.matches ? "mobile" : "desktop";
+  if (activeAdFormat === format && dashboardAdFrame.firstElementChild) return;
+
+  dashboardAdFrame.replaceChildren();
+  const iframe = document.createElement("iframe");
+  iframe.src = `https://lsd-team-tracker-adframes.tsadeepa77.workers.dev/ad-frame-${format}.html`;
+  iframe.title = "Advertisement";
+  iframe.width = format === "mobile" ? "320" : "468";
+  iframe.height = format === "mobile" ? "50" : "60";
+  iframe.loading = "lazy";
+  iframe.referrerPolicy = "strict-origin";
+  // The ad frame is cross-origin, so allowing its own origin cannot expose tracker data.
+  iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+  dashboardAdFrame.append(iframe);
+  activeAdFormat = format;
+}
+adViewport.addEventListener("change", updateDashboardAd);
 function navigate(view) {
   if (!sectionTitles[view]) return;
   activeView = view;
   document.getElementById("sidebar").classList.remove("open");
   render();
   if (view === "calendar") loadCalendarData();
+  if (view === "reports") loadPresentationReport();
 }
 function applySearch() {
   const query = document.getElementById("global-search").value.trim().toLowerCase();
@@ -658,10 +913,19 @@ function applySearch() {
   });
 }
 function populateSelects() {
-  const projectOptions = state.projects.map(project => `<option>${escapeHTML(project.name)}</option>`).join("");
-  document.getElementById("task-project").innerHTML = projectOptions;
-  document.getElementById("time-project").innerHTML = projectOptions;
-  document.getElementById("task-assignee").innerHTML = people.map(person => `<option>${escapeHTML(person.name)}</option>`).join("");
+  const taskProjects = state.projects.filter(project => project.isMember);
+  document.getElementById("task-project").innerHTML = `<option value="">Select a project</option>${taskProjects.map(project => `<option value="${project.id}">${escapeHTML(project.name)}</option>`).join("")}`;
+  document.getElementById("time-project").innerHTML = state.projects.length
+    ? state.projects.map(project => `<option>${escapeHTML(project.name)}</option>`).join("")
+    : `<option value="">No projects yet</option>`;
+  updateTaskAssignees(document.getElementById("task-project").value);
+}
+function updateTaskAssignees(projectId) {
+  const project = state.projects.find(item => item.id === Number(projectId));
+  const members = project?.members || [];
+  document.getElementById("task-assignee").innerHTML = members.length
+    ? members.map(member => `<option value="${member.id}" ${member.id === currentUser.id ? "selected" : ""}>${escapeHTML(member.name)}</option>`).join("")
+    : `<option value="">Join a project first</option>`;
 }
 function openDialog(id) {
   populateSelects();
@@ -671,6 +935,17 @@ function openDialog(id) {
     if (dateInput && !dateInput.value) dateInput.value = toDateKey(new Date());
   }
   document.getElementById(id).showModal();
+}
+function openTaskDialog(projectId = null) {
+  openDialog("task-dialog");
+  const projectSelect = document.getElementById("task-project");
+  if (projectId !== null) projectSelect.value = String(projectId);
+  else if (!projectSelect.value) {
+    const firstJoinedProject = state.projects.find(project => project.isMember);
+    if (firstJoinedProject) projectSelect.value = String(firstJoinedProject.id);
+  }
+  updateTaskAssignees(projectSelect.value);
+  document.getElementById("task-project-help").hidden = state.projects.some(project => project.isMember);
 }
 function openCurrentWorkDialog() {
   const form = document.getElementById("current-work-form");
@@ -767,27 +1042,46 @@ function makeWhatsAppMessage(kind, item) {
   }
   window.open(`https://wa.me/${digits}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
 }
+async function updateTaskStatus(id, status) {
+  try {
+    await apiRequest(`/api/tasks/${Number(id)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status })
+    });
+    await refreshSharedData();
+    showToast(status === "Done" ? "Task marked as complete." : "Task status updated.");
+  } catch (error) {
+    showToast(error.message);
+  }
+}
 function toggleTask(id) {
   const task = state.tasks.find(item => item.id === Number(id));
-  if (!task) return;
-  task.status = task.status === "Done" ? "To-do" : "Done";
-  saveState();
-  render();
-  showToast(task.status === "Done" ? "Task marked as complete." : "Task reopened.");
+  if (task) updateTaskStatus(task.id, task.status === "Done" ? "To-do" : "Done");
 }
-function addTask(form) {
+async function addTask(form) {
   const values = new FormData(form);
   const task = {
-    id: Date.now(), title: values.get("title").trim(), project: values.get("project"),
-    assignee: values.get("assignee"), due: values.get("due"), priority: values.get("priority"), status: "To-do"
+    title: String(values.get("title") || "").trim(),
+    projectId: Number(values.get("project")),
+    assigneeId: Number(values.get("assignee")),
+    due: values.get("due"),
+    priority: values.get("priority")
   };
-  state.tasks.unshift(task);
-  saveState();
-  form.reset();
-  document.getElementById("task-dialog").close();
-  navigate("tasks");
-  showToast("Task created.");
-  if (values.has("reminder")) requestBrowserReminder(`Task due: ${task.title}`, task.due);
+  const submitButton = form.querySelector('button[value="default"]');
+  submitButton.disabled = true;
+  try {
+    await apiRequest("/api/tasks", { method: "POST", body: JSON.stringify(task) });
+    form.reset();
+    document.getElementById("task-dialog").close();
+    await refreshSharedData(false);
+    navigate("tasks");
+    showToast("Shared project task created.");
+    if (values.has("reminder")) requestBrowserReminder(`Task due: ${task.title}`, task.due);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    submitButton.disabled = false;
+  }
 }
 function addEvent(form) {
   const values = new FormData(form);
@@ -844,24 +1138,26 @@ async function saveCurrentWork(form) {
     showToast(error.message);
   }
 }
-function downloadCalendarReport() {
-  if (!calendarReport) {
+function downloadCalendarReport(report = calendarReport, membersOverride = null, scope = "team") {
+  if (!report) {
     showToast("The report is not ready to download yet.");
     return;
   }
-  const rows = [["From", "To", "Member", "Hours", "Work sessions", "Work days", "Report date", "Daily report"]];
-  for (const member of calendarReport.members) {
-    const reports = member.reports.length ? member.reports : [{ date: "", summary: "" }];
-    for (const report of reports) {
+  const rows = [["From", "To", "Report scope", "Member", "Hours", "Work sessions", "Work days", "Tasks completed", "Report date", "Daily report"]];
+  for (const member of membersOverride || report.members) {
+    const dailyReports = member.reports.length ? member.reports : [{ date: "", summary: "" }];
+    for (const dailyReport of dailyReports) {
       rows.push([
-        calendarReport.from,
-        calendarReport.to,
+        report.from,
+        report.to,
+        scope === "mine" ? "My report" : "Team report",
         member.name,
         member.hours,
         member.sessions,
         member.workDays,
-        report.date,
-        report.summary
+        scope === "mine" ? member.tasksCompleted : report.tasksCompleted,
+        dailyReport.date,
+        dailyReport.summary
       ]);
     }
   }
@@ -869,7 +1165,7 @@ function downloadCalendarReport() {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `lsd-team-report-${calendarReport.from}-to-${calendarReport.to}.csv`;
+  link.download = `lsd-${scope}-report-${report.from}-to-${report.to}.csv`;
   document.body.append(link);
   link.click();
   link.remove();
@@ -982,6 +1278,7 @@ async function logout() {
     if (eventSource) eventSource.close();
     eventSource = null;
     currentUser = null;
+    updateDashboardAd();
     document.getElementById("app-shell").hidden = true;
     document.getElementById("auth-screen").hidden = false;
     document.getElementById("auth-form").reset();
@@ -1020,18 +1317,46 @@ function saveTimerSession() {
   openDialog("time-dialog");
   document.querySelector("#time-form [name=hours]").value = String(Math.max(.25, hours));
 }
-function addProject() {
-  const name = window.prompt("Project name:");
-  if (name === null) return;
-  const trimmed = name.trim();
-  if (!trimmed) {
-    showToast("A project name is required.");
-    return;
+async function addProject(form) {
+  const values = new FormData(form);
+  const submitButton = form.querySelector('button[value="default"]');
+  submitButton.disabled = true;
+  try {
+    await apiRequest("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        name: String(values.get("name") || "").trim(),
+        description: String(values.get("description") || "").trim()
+      })
+    });
+    form.reset();
+    document.getElementById("project-dialog").close();
+    await refreshSharedData();
+    showToast("Project shared with the team. You joined automatically.");
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    submitButton.disabled = false;
   }
-  state.projects.push({ name: trimmed, description: "A new team project.", progress: 0, status: "On track", due: "Not set", tasks: 0, members: ["AS"] });
-  saveState();
-  render();
-  showToast("Project created.");
+}
+async function changeProjectMembership(projectId, action) {
+  try {
+    await apiRequest(`/api/projects/${Number(projectId)}/${action}`, { method: "POST", body: "{}" });
+    await refreshSharedData();
+    showToast(action === "join" ? "You joined the project." : "You left the project.");
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+async function toggleBreakStatus() {
+  const status = currentUser.availabilityStatus === "On a short break" ? "Available" : "On a short break";
+  try {
+    await apiRequest("/api/work/availability", { method: "POST", body: JSON.stringify({ status }) });
+    await refreshSharedData();
+    showToast(status === "Available" ? "Your status is available again." : "Your team can see that you’re on a short break.");
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 function addGoal() {
   const title = window.prompt("Goal name:");
@@ -1160,7 +1485,7 @@ document.addEventListener("click", event => {
     return;
   }
   const action = event.target.closest("[data-action]")?.dataset.action;
-  if (action === "add-task") openDialog("task-dialog");
+  if (action === "add-task") openTaskDialog();
   else if (action === "add-event") openDialog("event-dialog");
   else if (action === "add-group-event") openDialog("group-event-dialog");
   else if (action === "schedule-leave") openLeaveDialog(selectedCalendarDate);
@@ -1171,22 +1496,78 @@ document.addEventListener("click", event => {
   }
   else if (action === "add-time") openDialog("time-dialog");
   else if (action === "edit-work-status") openCurrentWorkDialog();
-  else if (action === "add-project") addProject();
+  else if (action === "add-project") openDialog("project-dialog");
+  else if (action === "create-project-from-task") {
+    document.getElementById("task-dialog").close();
+    openDialog("project-dialog");
+  }
   else if (action === "add-goal") addGoal();
   else if (action === "clock") clockAction();
   else if (action === "timer") toggleTimer();
   else if (action === "timer-save") saveTimerSession();
   else if (action === "toggle-leave") toggleLeave();
+  else if (action === "toggle-break") toggleBreakStatus();
   else if (action === "save-report") saveDailyReport();
   else if (action === "download-report") downloadCalendarReport();
+  else if (action === "download-presentation-report") downloadCalendarReport(presentationReport, reportMembers(), reportScope);
   else if (action === "logout") logout();
 
   const completeButton = event.target.closest("[data-complete]");
   if (completeButton) toggleTask(completeButton.dataset.complete);
+  const joinButton = event.target.closest("[data-join-project]");
+  if (joinButton) changeProjectMembership(joinButton.dataset.joinProject, "join");
+  const leaveProjectButton = event.target.closest("[data-leave-project]");
+  if (leaveProjectButton) changeProjectMembership(leaveProjectButton.dataset.leaveProject, "leave");
+  const projectTaskButton = event.target.closest("[data-project-task]");
+  if (projectTaskButton) openTaskDialog(projectTaskButton.dataset.projectTask);
   const filterButton = event.target.closest("[data-filter]");
   if (filterButton) {
     taskFilter = filterButton.dataset.filter;
     render();
+  }
+  const reportPeriodButton = event.target.closest("[data-report-period]");
+  if (reportPeriodButton) {
+    reportPeriod = reportPeriodButton.dataset.reportPeriod;
+    reportSlide = 0;
+    loadPresentationReport();
+    return;
+  }
+  const reportScopeButton = event.target.closest("[data-report-scope]");
+  if (reportScopeButton) {
+    reportScope = reportScopeButton.dataset.reportScope;
+    reportSlide = 0;
+    render();
+    return;
+  }
+  const reportSlideButton = event.target.closest("[data-report-slide]");
+  if (reportSlideButton) {
+    reportSlide = Number(reportSlideButton.dataset.reportSlide);
+    render();
+    return;
+  }
+  const reportNavButton = event.target.closest("[data-report-nav]");
+  if (reportNavButton) {
+    const anchor = new Date(`${reportAnchorDate}T12:00:00`);
+    const amount = Number(reportNavButton.dataset.reportNav);
+    if (reportPeriod === "day") anchor.setDate(anchor.getDate() + amount);
+    else if (reportPeriod === "week") anchor.setDate(anchor.getDate() + amount * 7);
+    else if (reportPeriod === "month") {
+      anchor.setDate(1);
+      anchor.setMonth(anchor.getMonth() + amount);
+    } else {
+      anchor.setFullYear(anchor.getFullYear() + amount);
+    }
+    reportAnchorDate = toDateKey(anchor);
+    reportSlide = 0;
+    loadPresentationReport();
+    return;
+  }
+  const reportTodayButton = event.target.closest("[data-report-today]");
+  if (reportTodayButton) {
+    reportAnchorDate = toDateKey(new Date());
+    reportSlide = 0;
+    loadPresentationReport();
+    return;
   }
   const dateButton = event.target.closest("[data-select-date]");
   if (dateButton) {
@@ -1247,6 +1628,17 @@ document.getElementById("task-form").addEventListener("submit", event => {
   event.preventDefault();
   addTask(event.currentTarget);
 });
+document.getElementById("project-form").addEventListener("submit", event => {
+  event.preventDefault();
+  addProject(event.currentTarget);
+});
+document.getElementById("task-project").addEventListener("change", event => {
+  updateTaskAssignees(event.currentTarget.value);
+});
+document.addEventListener("change", event => {
+  const statusSelect = event.target.closest("[data-task-status]");
+  if (statusSelect) updateTaskStatus(statusSelect.dataset.taskStatus, statusSelect.value);
+});
 document.getElementById("event-form").addEventListener("submit", event => {
   event.preventDefault();
   addEvent(event.currentTarget);
@@ -1300,5 +1692,6 @@ const holidayDate = new Date();
 document.body.classList.toggle("holiday-season", holidayDate.getMonth() === 11 && holidayDate.getDate() <= 26);
 document.getElementById("mobile-menu").addEventListener("click", () => document.getElementById("sidebar").classList.toggle("open"));
 window.setInterval(updateTimerDisplay, 1000);
+window.setInterval(() => { if (!document.hidden) loadLmsStatus(); }, 60_000);
 
 startApp();

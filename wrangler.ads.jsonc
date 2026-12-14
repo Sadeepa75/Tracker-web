@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lsd-team-tracker-adframes",
+  "main": "cloudflare/adframes-worker.js",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public-ad",
+    "binding": "ASSETS",
+    "run_worker_first": ["/ad-frame-*"]
+  },
+  "observability": {
+    "enabled": true
+  }
+}

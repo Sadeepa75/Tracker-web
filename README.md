@@ -16,6 +16,19 @@ npm start
 
 Open `http://localhost:3000`, create an account, and have each team member create their own account on the same server.
 
+## LMS status from UptimeRobot
+
+The Overview page shows an **LMS status** panel with each UptimeRobot monitor marked as up, down, paused or checking, plus its 30-day uptime. The server reads it from the UptimeRobot API, checks at most once a minute, and keeps the API key on the server.
+
+1. In UptimeRobot, open **Integrations & API → API** and create a **Read-Only API Key**. Do not use the Main API Key.
+2. Set it on the server as `UPTIMEROBOT_API_KEY`:
+   - Locally: put `UPTIMEROBOT_API_KEY=<key>` in a `.env` file in this folder (Git ignores it). `npm start` loads it.
+   - Cloudflare: `npx wrangler secret put UPTIMEROBOT_API_KEY`
+   - Render: add `UPTIMEROBOT_API_KEY` under the service's **Environment** settings.
+3. Optional: to show only some monitors, set `UPTIMEROBOT_MONITOR_IDS` to their IDs separated by commas, for example `801234567,801234568`. The ID is the number in the monitor's UptimeRobot page address.
+
+Never commit the API key.
+
 ## Deploy for free with Cloudflare Workers and Supabase
 
 This option runs the Node-compatible Worker on Cloudflare and connects it to Supabase PostgreSQL through Hyperdrive. Cloudflare lists Hyperdrive as available on Free and Paid plans. The Workers Free plan has a 100,000-request daily limit and a 10 ms CPU limit; the app polls for team updates about every 15 seconds, so estimate usage for your team size. Cloudflare's public plan details do not guarantee whether account verification will ask for a payment card.
@@ -74,7 +87,11 @@ Set `APP_TIMEZONE` to your company's IANA timezone if it is not `Asia/Colombo`. 
 ## Shared calendar and reports
 
 - Members can create a **Group event**. It is saved for the whole team; connected members receive an in-app alert, and browser notifications appear for members who enabled them with the bell button. Members who are offline can see the saved event when they return.
-- Calendar views include day, week, month, quarter, and year. The Work report follows the selected date range and can be downloaded as CSV.
+- Calendar views include day, week, month, quarter, and year. The Work report follows the selected date range, summarizes hours, sessions, daily reports, completed tasks, and group events, and can be downloaded as CSV.
+- The **Reports** page presents daily, weekly, monthly, or yearly updates as slides. Switch between the full team presentation and your personal report, navigate the selected period, and download the selected view as CSV.
+- Projects are shared with the whole team, whether or not a member has joined. Members can join or leave a project; project members can create shared tasks, assign them to project members, and update task statuses. The project card shows its members and task completion progress.
+- Existing browser-saved projects and tasks are imported into the shared workspace the first time each member signs in after this update.
+- Members can set their availability to **On a short break** and clear it when they return. The status is shared with the team and stays set until changed.
 - Members can add or remove a profile photo from the avatar button in the top bar. Photos are resized in the browser and shared with the team.
 - Schedule leave from the Calendar. It appears on the shared calendar immediately and changes the member's team status to **On leave** automatically on the planned date, using the configured company timezone.
 - On the home or Team page, use **Set current work** to share project names and what you are working on. Select a member card to see their shared work details, attendance, and daily report.
@@ -82,7 +99,12 @@ Set `APP_TIMEZONE` to your company's IANA timezone if it is not `Asia/Colombo`. 
 
 ## Shared and local data
 
-- Shared in SQLite locally, or in Supabase PostgreSQL when `DATABASE_URL` is configured: accounts, live online status, today's leave status, work sessions, daily reports, group events, and each member's shared current-work status.
-- Local to each member's browser: tasks, projects, personal calendar events, time entries, goals, and theme preference. Current project/task details shown on team cards are the text each member shares with **Set current work**.
+- Shared in SQLite locally, or in Supabase PostgreSQL when `DATABASE_URL` is configured: accounts, live online status, leave and availability status, work sessions, daily reports, group events, projects, project memberships, shared tasks, and each member's shared current-work status.
+- Local to each member's browser: personal calendar events, time entries, goals, and theme preference. Current project/task details shown on team cards are the text each member shares with **Set current work**.
 - Local SQLite data is stored at `data/lsd-tracker.sqlite`; keep the `data` folder backed up. It is excluded from source control and is not copied to Supabase automatically.
 - WhatsApp reminders open a pre-filled message; automatic delivery requires an official WhatsApp Business integration.
+
+## Advertisements
+
+- Adsterra display banners load only on the signed-in Overview page. The 468×60 desktop and 320×50 mobile units run in a sandboxed frame on a separate origin; clicking a banner can open its destination in a new tab. Popunder and Social Bar units are not used. Adsterra may collect browser/device information under its own policies when the banner loads.
+- Deploy the isolated ad-frame Worker with `npx wrangler deploy --config wrangler.ads.jsonc` before deploying the tracker with `npm run deploy:cloudflare`.

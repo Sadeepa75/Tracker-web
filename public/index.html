@@ -44,13 +44,14 @@
         <div class="nav-label">WORKSPACE</div>
         <nav class="main-nav" aria-label="Main navigation">
           <button class="nav-item active" data-view="dashboard"><span class="nav-icon">⌂</span>Overview</button>
-          <button class="nav-item" data-view="tasks"><span class="nav-icon">▤</span>My tasks<span class="nav-count" id="open-task-count">0</span></button>
+          <button class="nav-item" data-view="tasks"><span class="nav-icon">▤</span>Project tasks<span class="nav-count" id="open-task-count">0</span></button>
           <button class="nav-item" data-view="projects"><span class="nav-icon">▦</span>Projects</button>
           <button class="nav-item" data-view="calendar"><span class="nav-icon">▣</span>Calendar</button>
         </nav>
         <div class="nav-label nav-label-spaced">TRACKING</div>
         <nav class="main-nav" aria-label="Tracking navigation">
           <button class="nav-item" data-view="attendance"><span class="nav-icon">◷</span>Attendance</button>
+          <button class="nav-item" data-view="reports"><span class="nav-icon">▥</span>Reports</button>
           <button class="nav-item" data-view="time"><span class="nav-icon">◴</span>Time tracking</button>
           <button class="nav-item" data-view="performance"><span class="nav-icon">↗</span>Performance</button>
           <button class="nav-item" data-view="team"><span class="nav-icon">♧</span>Team</button>
@@ -87,8 +88,25 @@
         </header>
 
         <div class="page-content" id="page-content"></div>
+        <aside class="dashboard-ad-slot" id="dashboard-ad" aria-label="Advertisement" hidden>
+          <span class="ad-label">Advertisement · Adsterra</span>
+          <div class="ad-frame-container" id="dashboard-ad-frame"></div>
+        </aside>
       </main>
     </div>
+
+    <dialog id="project-dialog" class="form-dialog">
+      <form method="dialog" id="project-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">SHARED PROJECT</span><h2>Create a project</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <label>Project name<input name="name" required minlength="2" maxlength="100" placeholder="e.g. Website refresh"></label>
+        <label>Description<textarea name="description" maxlength="500" rows="3" placeholder="What is this project about?"></textarea></label>
+        <p class="form-note">Everyone on the team can see this project. You will join it automatically; teammates can join or leave at any time.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Create project</button></div>
+      </form>
+    </dialog>
 
     <dialog id="task-dialog" class="form-dialog">
       <form method="dialog" id="task-form">
@@ -98,13 +116,14 @@
         </div>
         <label>Task name<input name="title" required maxlength="100" placeholder="What needs to get done?"></label>
         <div class="form-row">
-          <label>Project<select name="project" id="task-project"></select></label>
+          <label>Project<select name="project" id="task-project" required></select></label>
           <label>Due date<input name="due" type="date" required></label>
         </div>
         <div class="form-row">
-          <label>Assignee<select name="assignee" id="task-assignee"></select></label>
+          <label>Assignee<select name="assignee" id="task-assignee" required></select></label>
           <label>Priority<select name="priority"><option>Medium</option><option>High</option><option>Low</option></select></label>
         </div>
+        <p class="form-note" id="task-project-help" hidden>No project membership yet. <button class="link-button" type="button" data-action="create-project-from-task">Create a project</button> or join one first.</p>
         <label class="checkbox-row"><input type="checkbox" name="reminder"> Remind me about this task in the browser</label>
         <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Create task</button></div>
       </form>

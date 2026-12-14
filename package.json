@@ -4,7 +4,7 @@
   "private": true,
   "description": "LSD team presence and daily work tracker",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --env-file-if-exists=.env server.js",
     "dev:cloudflare": "wrangler dev",
     "deploy:cloudflare": "wrangler deploy",
     "reset-password": "node server.js reset-password"

@@ -17,3 +17,5 @@ services:
         sync: false
       - key: REGISTRATION_CODE
         sync: false
+      - key: UPTIMEROBOT_API_KEY
+        sync: false

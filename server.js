@@ -117,6 +117,52 @@ function sendJson(response, status, body, extraHeaders = {}) {
   response.end(JSON.stringify(body));
 }
 
+const UPTIMEROBOT_CACHE_MS = 60_000;
+const UPTIMEROBOT_STATUS = { 0: "paused", 1: "pending", 2: "up", 8: "down", 9: "down" };
+let uptimeCache = { at: 0, body: null };
+
+async function fetchLmsStatus(apiKey, monitorIds) {
+  if (!apiKey) return { configured: false, monitors: [] };
+  if (uptimeCache.body && Date.now() - uptimeCache.at < UPTIMEROBOT_CACHE_MS) return uptimeCache.body;
+  const form = new URLSearchParams({
+    api_key: apiKey,
+    format: "json",
+    logs: "1",
+    logs_limit: "1",
+    custom_uptime_ratios: "1-30"
+  });
+  if (monitorIds) form.set("monitors", String(monitorIds).split(/[\s,-]+/).filter(Boolean).join("-"));
+  try {
+    const result = await fetch("https://api.uptimerobot.com/v2/getMonitors", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Cache-Control": "no-cache" },
+      body: form,
+      signal: AbortSignal.timeout(8_000)
+    });
+    const payload = await result.json();
+    if (!result.ok || payload.stat !== "ok") throw new Error(payload.error?.message || `UptimeRobot responded with ${result.status}.`);
+    const monitors = (payload.monitors || []).map(monitor => {
+      const [day, month] = String(monitor.custom_uptime_ratio || "").split("-").map(parseFloat);
+      const lastLog = Array.isArray(monitor.logs) ? monitor.logs[0] : null;
+      return {
+        id: monitor.id,
+        name: String(monitor.friendly_name || "Monitor"),
+        url: String(monitor.url || ""),
+        status: UPTIMEROBOT_STATUS[monitor.status] || "unknown",
+        uptimeDay: Number.isFinite(day) ? day : null,
+        uptimeMonth: Number.isFinite(month) ? month : null,
+        since: lastLog?.datetime ? lastLog.datetime * 1000 : null
+      };
+    }).sort((a, b) => (a.status === "down" ? 0 : 1) - (b.status === "down" ? 0 : 1) || a.name.localeCompare(b.name));
+    uptimeCache = { at: Date.now(), body: { configured: true, checkedAt: Date.now(), monitors } };
+    return uptimeCache.body;
+  } catch (error) {
+    console.error("UptimeRobot request failed:", error);
+    if (uptimeCache.body) return { ...uptimeCache.body, stale: true };
+    return { configured: true, error: "Could not reach UptimeRobot right now.", monitors: [] };
+  }
+}
+
 function sendError(response, status, message) {
   sendJson(response, status, { error: message });
 }
@@ -243,6 +289,67 @@ async function workDaySummary(userId, workDate = todayKey()) {
   };
 }
 
+async function projectSnapshot(userId) {
+  const [projects, memberRows, taskRows] = await Promise.all([
+    database.prepare(`
+      SELECT projects.id, projects.name, projects.description, projects.created_by AS "createdById",
+        projects.created_at AS "createdAt", users.name AS "createdBy"
+      FROM projects JOIN users ON users.id = projects.created_by
+      ORDER BY projects.id DESC
+    `).all(),
+    database.prepare(`
+      SELECT project_members.project_id AS "projectId", users.id, users.name, users.avatar
+      FROM project_members JOIN users ON users.id = project_members.user_id
+      ORDER BY LOWER(users.name)
+    `).all(),
+    database.prepare(`
+      SELECT project_id AS "projectId", COUNT(*) AS total,
+        SUM(CASE WHEN status = 'Done' THEN 1 ELSE 0 END) AS completed
+      FROM tasks GROUP BY project_id
+    `).all()
+  ]);
+  const membersByProject = new Map();
+  for (const member of memberRows) {
+    const projectId = Number(member.projectId);
+    if (!membersByProject.has(projectId)) membersByProject.set(projectId, []);
+    membersByProject.get(projectId).push(safeUser(member));
+  }
+  const tasksByProject = new Map(taskRows.map(row => [Number(row.projectId), row]));
+  return projects.map(project => {
+    const projectId = Number(project.id);
+    const members = membersByProject.get(projectId) || [];
+    const taskStats = tasksByProject.get(projectId) || { total: 0, completed: 0 };
+    const taskCount = Number(taskStats.total);
+    const completed = Number(taskStats.completed || 0);
+    return {
+      ...project,
+      id: projectId,
+      createdById: Number(project.createdById),
+      members,
+      isMember: members.some(member => member.id === userId),
+      tasks: taskCount,
+      progress: taskCount ? Math.round(completed / taskCount * 100) : 0,
+      status: "On track",
+      due: "Not set"
+    };
+  });
+}
+
+async function taskSnapshot(userId) {
+  return database.prepare(`
+    SELECT tasks.id, tasks.project_id AS "projectId", projects.name AS project,
+      tasks.title, tasks.assigned_to AS "assigneeId", users.name AS assignee,
+      tasks.created_by AS "createdById", tasks.due_date AS due,
+      tasks.priority, tasks.status, tasks.created_at AS "createdAt",
+      tasks.updated_at AS "updatedAt", tasks.completed_at AS "completedAt",
+      EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?) AS "isMember"
+    FROM tasks
+    JOIN projects ON projects.id = tasks.project_id
+    JOIN users ON users.id = tasks.assigned_to
+    ORDER BY tasks.due_date, tasks.id DESC
+  `).all(userId);
+}
+
 async function teamSnapshot() {
   const workDate = todayKey();
   const members = await database.prepare("SELECT id, name, avatar FROM users ORDER BY LOWER(name)").all();
@@ -250,7 +357,7 @@ async function teamSnapshot() {
     const [day, leave, workStatus] = await Promise.all([
       workDaySummary(member.id, workDate),
       database.prepare("SELECT note FROM leave_days WHERE user_id = ? AND work_date = ?").get(member.id, workDate),
-      database.prepare('SELECT projects, current_task AS "currentTask" FROM member_work_status WHERE user_id = ?').get(member.id)
+      database.prepare('SELECT projects, current_task AS "currentTask", availability_status AS "availabilityStatus" FROM member_work_status WHERE user_id = ?').get(member.id)
     ]);
     return {
       ...safeUser(member),
@@ -262,7 +369,8 @@ async function teamSnapshot() {
       workSessions: day.sessions,
       report: day.report?.summary || "",
       projects: workStatus?.projects || "",
-      currentTask: workStatus?.currentTask || ""
+      currentTask: workStatus?.currentTask || "",
+      availabilityStatus: workStatus?.availabilityStatus || "Available"
     };
   }));
 }
@@ -370,7 +478,7 @@ function serveStatic(request, response) {
     "Content-Type": MIME_TYPES[path.extname(filePath)] || "application/octet-stream",
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'self'; frame-ancestors 'none'"
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src 'self' https://lsd-team-tracker-adframes.tsadeepa77.workers.dev; base-uri 'self'; frame-ancestors 'none'"
   });
   fs.createReadStream(filePath).pipe(response);
 }
@@ -509,6 +617,84 @@ async function handleApi(request, response, url) {
   const user = await requireUser(request, response);
   if (!user) return;
 
+  if (request.method === "POST" && url.pathname === "/api/workspace/migrate") {
+    const body = await readJson(request, 200_000);
+    if (!Array.isArray(body.projects) || body.projects.length > 100 ||
+        !Array.isArray(body.tasks) || body.tasks.length > 500) {
+      sendError(response, 400, "Saved workspace data is not in the expected format.");
+      return;
+    }
+    const legacyProjects = new Map();
+    for (const project of body.projects) {
+      const name = typeof project?.name === "string" ? project.name.trim() : "";
+      const description = typeof project?.description === "string" ? project.description.trim() : "";
+      if (!name || name.length > 100 || description.length > 500) {
+        sendError(response, 400, "A saved project has an invalid name or description.");
+        return;
+      }
+      legacyProjects.set(name.toLocaleLowerCase(), { name, description });
+    }
+    const legacyTasks = [];
+    for (const task of body.tasks) {
+      const title = typeof task?.title === "string" ? task.title.trim() : "";
+      const projectName = typeof task?.project === "string" ? task.project.trim() : "";
+      const due = task?.due;
+      const priority = task?.priority;
+      const status = task?.status;
+      if (!title || title.length > 100 || !projectName || projectName.length > 100 ||
+          !validDateKey(due) || !["Low", "Medium", "High"].includes(priority) ||
+          !["To-do", "In progress", "Review", "Done"].includes(status)) {
+        sendError(response, 400, "A saved task has invalid project, date, priority, or status details.");
+        return;
+      }
+      const projectKey = projectName.toLocaleLowerCase();
+      if (!legacyProjects.has(projectKey)) legacyProjects.set(projectKey, { name: projectName, description: "" });
+      legacyTasks.push({ title, projectKey, due, priority, status, assignee: task.assignee });
+    }
+    const imported = await database.transaction(async transaction => {
+      const projectIds = new Map();
+      for (const [key, project] of legacyProjects) {
+        let saved = await transaction.prepare("SELECT id FROM projects WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1").get(project.name);
+        if (!saved) {
+          saved = await transaction.prepare(`
+            INSERT INTO projects(name, description, created_by, created_at) VALUES (?, ?, ?, ?)
+            RETURNING id
+          `).get(project.name, project.description, user.id, new Date().toISOString());
+        }
+        projectIds.set(key, Number(saved.id));
+        await transaction.prepare("INSERT INTO project_members(project_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT(project_id, user_id) DO NOTHING")
+          .run(saved.id, user.id, new Date().toISOString());
+      }
+      let taskCount = 0;
+      for (const task of legacyTasks) {
+        const projectId = projectIds.get(task.projectKey);
+        let assignee = typeof task.assignee === "string"
+          ? await transaction.prepare("SELECT id FROM users WHERE LOWER(name) = LOWER(?)").get(task.assignee.trim())
+          : null;
+        const assigneeMembership = assignee
+          ? await transaction.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, assignee.id)
+          : null;
+        if (!assigneeMembership) assignee = { id: user.id };
+        const existing = await transaction.prepare(`
+          SELECT id FROM tasks
+          WHERE project_id = ? AND created_by = ? AND title = ? AND due_date = ?
+          LIMIT 1
+        `).get(projectId, user.id, task.title, task.due);
+        if (existing) continue;
+        const createdAt = new Date().toISOString();
+        await transaction.prepare(`
+          INSERT INTO tasks(project_id, title, assigned_to, created_by, due_date, priority, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(projectId, task.title, assignee.id, user.id, task.due, task.priority, task.status, createdAt, createdAt);
+        taskCount += 1;
+      }
+      return { projectCount: projectIds.size, taskCount };
+    });
+    broadcastTeam();
+    sendJson(response, 200, imported);
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/profile/avatar") {
     const body = await readJson(request, 720_000);
     if (typeof body.avatar !== "string") {
@@ -527,8 +713,118 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  if (request.method === "GET" && url.pathname === "/api/lms-status") {
+    sendJson(response, 200, await fetchLmsStatus(process.env.UPTIMEROBOT_API_KEY, process.env.UPTIMEROBOT_MONITOR_IDS));
+    return;
+  }
   if (request.method === "GET" && url.pathname === "/api/team") {
     sendJson(response, 200, { members: await teamSnapshot() });
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/projects") {
+    sendJson(response, 200, { projects: await projectSnapshot(user.id) });
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/projects") {
+    const body = await readJson(request);
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const description = typeof body.description === "string" ? body.description.trim() : "";
+    if (name.length < 2 || name.length > 100 || description.length > 500) {
+      sendError(response, 400, "Project names must be 2-100 characters and descriptions no more than 500 characters.");
+      return;
+    }
+    const createdAt = new Date().toISOString();
+    const result = await database.transaction(async transaction => {
+      const project = await transaction.prepare(`
+        INSERT INTO projects(name, description, created_by, created_at) VALUES (?, ?, ?, ?)
+        RETURNING id
+      `).get(name, description, user.id, createdAt);
+      await transaction.prepare("INSERT INTO project_members(project_id, user_id, joined_at) VALUES (?, ?, ?)")
+        .run(project.id, user.id, createdAt);
+      return project;
+    });
+    broadcastTeam();
+    sendJson(response, 201, { projects: await projectSnapshot(user.id), projectId: Number(result.id) });
+    return;
+  }
+  const projectMembershipRoute = url.pathname.match(/^\/api\/projects\/(\d+)\/(join|leave)$/);
+  if (request.method === "POST" && projectMembershipRoute) {
+    const projectId = Number(projectMembershipRoute[1]);
+    const project = await database.prepare("SELECT id FROM projects WHERE id = ?").get(projectId);
+    if (!project) {
+      sendError(response, 404, "Project not found.");
+      return;
+    }
+    if (projectMembershipRoute[2] === "join") {
+      await database.prepare("INSERT INTO project_members(project_id, user_id, joined_at) VALUES (?, ?, ?) ON CONFLICT(project_id, user_id) DO NOTHING")
+        .run(projectId, user.id, new Date().toISOString());
+    } else {
+      await database.prepare("DELETE FROM project_members WHERE project_id = ? AND user_id = ?").run(projectId, user.id);
+    }
+    broadcastTeam();
+    sendJson(response, 200, { projects: await projectSnapshot(user.id) });
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/tasks") {
+    sendJson(response, 200, { tasks: await taskSnapshot(user.id) });
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/tasks") {
+    const body = await readJson(request);
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const projectId = Number(body.projectId);
+    const assigneeId = body.assigneeId === undefined ? user.id : Number(body.assigneeId);
+    const priority = body.priority;
+    const due = body.due;
+    if (title.length < 1 || title.length > 100 || !Number.isSafeInteger(projectId) || projectId < 1 ||
+        !Number.isSafeInteger(assigneeId) || assigneeId < 1 || !validDateKey(due) ||
+        !["Low", "Medium", "High"].includes(priority)) {
+      sendError(response, 400, "Enter a task name, project, valid due date, assignee, and priority.");
+      return;
+    }
+    const membership = await database.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, user.id);
+    if (!membership) {
+      sendError(response, 403, "Join this project before adding tasks.");
+      return;
+    }
+    const assigneeMembership = await database.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, assigneeId);
+    if (!assigneeMembership) {
+      sendError(response, 400, "Assign tasks only to members of this project.");
+      return;
+    }
+    const createdAt = new Date().toISOString();
+    await database.prepare(`
+      INSERT INTO tasks(project_id, title, assigned_to, created_by, due_date, priority, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'To-do', ?, ?)
+    `).run(projectId, title, assigneeId, user.id, due, priority, createdAt, createdAt);
+    broadcastTeam();
+    sendJson(response, 201, { tasks: await taskSnapshot(user.id) });
+    return;
+  }
+  const taskStatusRoute = url.pathname.match(/^\/api\/tasks\/(\d+)\/status$/);
+  if (request.method === "PATCH" && taskStatusRoute) {
+    const taskId = Number(taskStatusRoute[1]);
+    const body = await readJson(request);
+    const status = body.status;
+    if (!["To-do", "In progress", "Review", "Done"].includes(status)) {
+      sendError(response, 400, "Choose a valid task status.");
+      return;
+    }
+    const task = await database.prepare("SELECT project_id AS projectId FROM tasks WHERE id = ?").get(taskId);
+    if (!task) {
+      sendError(response, 404, "Task not found.");
+      return;
+    }
+    const membership = await database.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(task.projectId, user.id);
+    if (!membership) {
+      sendError(response, 403, "Join this project before updating its tasks.");
+      return;
+    }
+    const completedAt = status === "Done" ? todayKey() : null;
+    await database.prepare("UPDATE tasks SET status = ?, updated_at = ?, completed_at = ? WHERE id = ?")
+      .run(status, new Date().toISOString(), completedAt, taskId);
+    broadcastTeam();
+    sendJson(response, 200, { tasks: await taskSnapshot(user.id) });
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/leave-days") {
@@ -601,7 +897,7 @@ async function handleApi(request, response, url) {
       return;
     }
     const members = (await database.prepare("SELECT id, name, avatar FROM users ORDER BY LOWER(name)").all())
-      .map(member => ({ ...safeUser(member), hours: 0, sessions: 0, workDays: 0, reports: [] }));
+      .map(member => ({ ...safeUser(member), hours: 0, sessions: 0, workDays: 0, tasksCompleted: 0, reports: [] }));
     const byId = new Map(members.map(member => [member.id, member]));
     const workedDays = new Map(members.map(member => [member.id, new Set()]));
     const sessions = await database.prepare(`
@@ -626,17 +922,28 @@ async function handleApi(request, response, url) {
       const member = byId.get(report.userId);
       if (member) member.reports.push({ date: report.date, summary: report.summary });
     }
+    const completedTasks = await database.prepare(`
+      SELECT assigned_to AS "userId", COUNT(*) AS count
+      FROM tasks WHERE completed_at BETWEEN ? AND ?
+      GROUP BY assigned_to
+    `).all(range.from, range.to);
+    for (const taskCount of completedTasks) {
+      const member = byId.get(taskCount.userId);
+      if (member) member.tasksCompleted = Number(taskCount.count);
+    }
     for (const member of members) {
       member.hours = Math.round(member.hours * 100) / 100;
       member.workDays = workedDays.get(member.id).size;
     }
     const groupEvents = await database.prepare("SELECT COUNT(*) AS count FROM group_events WHERE event_date BETWEEN ? AND ?").get(range.from, range.to);
+    const tasksCompleted = await database.prepare("SELECT COUNT(*) AS count FROM tasks WHERE completed_at BETWEEN ? AND ?").get(range.from, range.to);
     sendJson(response, 200, {
       ...range,
       members,
       totalHours: Math.round(members.reduce((sum, member) => sum + member.hours, 0) * 100) / 100,
       totalSessions: members.reduce((sum, member) => sum + member.sessions, 0),
       reportCount: reports.length,
+      tasksCompleted: Number(tasksCompleted.count),
       groupEventCount: Number(groupEvents.count)
     });
     return;
@@ -655,6 +962,22 @@ async function handleApi(request, response, url) {
       ON CONFLICT(user_id) DO UPDATE SET
         projects = excluded.projects, current_task = excluded.current_task, updated_at = excluded.updated_at
     `).run(user.id, projects, currentTask, new Date().toISOString());
+    sendJson(response, 200, { members: await teamSnapshot() });
+    broadcastTeam();
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/work/availability") {
+    const body = await readJson(request);
+    if (!["Available", "On a short break"].includes(body.status)) {
+      sendError(response, 400, "Choose Available or On a short break.");
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    await database.prepare(`
+      INSERT INTO member_work_status(user_id, projects, current_task, availability_status, updated_at)
+      VALUES (?, '', '', ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET availability_status = excluded.availability_status, updated_at = excluded.updated_at
+    `).run(user.id, body.status, updatedAt);
     sendJson(response, 200, { members: await teamSnapshot() });
     broadcastTeam();
     return;
