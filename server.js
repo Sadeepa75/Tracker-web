@@ -45,6 +45,25 @@ function todayKey() {
   }).format(new Date());
 }
 
+function workDayEndIso(dateKey, timeZone) {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const nextMidnightUtc = Date.UTC(year, month - 1, day + 1);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"
+  }).formatToParts(new Date(nextMidnightUtc)).map(part => [part.type, part.value]));
+  const shownAsUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  return new Date(nextMidnightUtc - (shownAsUtc - nextMidnightUtc)).toISOString();
+}
+
+async function closeStaleWorkSessions(database, userId, today, timeZone) {
+  const stale = await database.prepare("SELECT id, work_date AS \"workDate\", started_at AS \"startedAt\" FROM work_sessions WHERE user_id = ? AND ended_at IS NULL AND work_date < ?").all(userId, today);
+  for (const session of stale) {
+    const dayEnd = Date.parse(workDayEndIso(session.workDate, timeZone));
+    const endedAt = new Date(Math.max(Date.parse(session.startedAt), Math.min(dayEnd, Date.now()))).toISOString();
+    await database.prepare("UPDATE work_sessions SET ended_at = ? WHERE id = ?").run(endedAt, session.id);
+  }
+}
+
 function validDateKey(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -747,6 +766,43 @@ async function handleApi(request, response, url) {
     sendJson(response, 201, { projects: await projectSnapshot(user.id), projectId: Number(result.id) });
     return;
   }
+  const projectRoute = url.pathname.match(/^\/api\/projects\/(\d+)$/);
+  if (projectRoute && (request.method === "PATCH" || request.method === "DELETE")) {
+    const projectId = Number(projectRoute[1]);
+    const project = await database.prepare('SELECT id, created_by AS "createdById" FROM projects WHERE id = ?').get(projectId);
+    if (!project) {
+      sendError(response, 404, "Project not found.");
+      return;
+    }
+    if (request.method === "PATCH") {
+      const member = await database.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, user.id);
+      if (!member) {
+        sendError(response, 403, "Join this project before editing it.");
+        return;
+      }
+      const body = await readJson(request);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const description = typeof body.description === "string" ? body.description.trim() : "";
+      if (name.length < 2 || name.length > 100 || description.length > 500) {
+        sendError(response, 400, "Project names must be 2-100 characters and descriptions no more than 500 characters.");
+        return;
+      }
+      await database.prepare("UPDATE projects SET name = ?, description = ? WHERE id = ?").run(name, description, projectId);
+    } else {
+      if (Number(project.createdById) !== Number(user.id)) {
+        sendError(response, 403, "Only the person who created this project can delete it.");
+        return;
+      }
+      await database.transaction(async transaction => {
+        await transaction.prepare("DELETE FROM tasks WHERE project_id = ?").run(projectId);
+        await transaction.prepare("DELETE FROM project_members WHERE project_id = ?").run(projectId);
+        await transaction.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
+      });
+    }
+    broadcastTeam();
+    sendJson(response, 200, { projects: await projectSnapshot(user.id) });
+    return;
+  }
   const projectMembershipRoute = url.pathname.match(/^\/api\/projects\/(\d+)\/(join|leave)$/);
   if (request.method === "POST" && projectMembershipRoute) {
     const projectId = Number(projectMembershipRoute[1]);
@@ -987,6 +1043,7 @@ async function handleApi(request, response, url) {
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/work/start") {
+    await closeStaleWorkSessions(database, user.id, todayKey(), TIME_ZONE);
     const current = await database.prepare("SELECT id FROM work_sessions WHERE user_id = ? AND ended_at IS NULL").get(user.id);
     const leave = await database.prepare("SELECT 1 FROM leave_days WHERE user_id = ? AND work_date = ?").get(user.id, todayKey());
     if (leave) {

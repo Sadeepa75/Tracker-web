@@ -616,3 +616,9 @@ body.dark-mode .button-quiet:hover { background: #2b3444; }
 .lms-status-row.down .lms-badge { color: var(--red); background: rgba(223, 105, 110, .12); }
 .lms-status-row.pending .lms-badge { color: #b7791f; background: rgba(214, 158, 46, .14); }
 body.dark-mode .lms-badge { color: #b6bccb; background: rgba(255, 255, 255, .08); }
+
+.project-tools { display: inline-flex; align-items: center; gap: 6px; }
+.mini-danger { color: var(--red) !important; background: #fdeced !important; }
+body.dark-mode .mini-danger { color: #ff9aa0 !important; background: #4a2a33 !important; }
+.button-danger { color: #fff; background: var(--red); border-color: var(--red); }
+.button-danger:hover { filter: brightness(.95); }

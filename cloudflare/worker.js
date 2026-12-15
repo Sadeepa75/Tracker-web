@@ -341,6 +341,25 @@ function todayKey(env) {
   }).format(new Date());
 }
 
+function workDayEndIso(dateKey, timeZone) {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const nextMidnightUtc = Date.UTC(year, month - 1, day + 1);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"
+  }).formatToParts(new Date(nextMidnightUtc)).map(part => [part.type, part.value]));
+  const shownAsUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  return new Date(nextMidnightUtc - (shownAsUtc - nextMidnightUtc)).toISOString();
+}
+
+async function closeStaleWorkSessions(database, userId, today, timeZone) {
+  const stale = await database.prepare("SELECT id, work_date AS \"workDate\", started_at AS \"startedAt\" FROM work_sessions WHERE user_id = ? AND ended_at IS NULL AND work_date < ?").all(userId, today);
+  for (const session of stale) {
+    const dayEnd = Date.parse(workDayEndIso(session.workDate, timeZone));
+    const endedAt = new Date(Math.max(Date.parse(session.startedAt), Math.min(dayEnd, Date.now()))).toISOString();
+    await database.prepare("UPDATE work_sessions SET ended_at = ? WHERE id = ?").run(endedAt, session.id);
+  }
+}
+
 function elapsedHours(startedAt, endedAt = new Date().toISOString()) {
   const milliseconds = Date.parse(endedAt) - Date.parse(startedAt);
   return Math.max(0, milliseconds / 3_600_000);
@@ -863,6 +882,34 @@ async function handleApi(request, url, database, env) {
     await publishTeam(database);
     return jsonResponse(201, { projects: await projectSnapshot(database, user.id), projectId: Number(result.id) });
   }
+  const projectRoute = url.pathname.match(/^\/api\/projects\/(\d+)$/);
+  if (projectRoute && (request.method === "PATCH" || request.method === "DELETE")) {
+    const projectId = Number(projectRoute[1]);
+    const project = await database.prepare('SELECT id, created_by AS "createdById" FROM projects WHERE id = ?').get(projectId);
+    if (!project) return errorResponse(404, "Project not found.");
+    if (request.method === "PATCH") {
+      const member = await database.prepare("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, user.id);
+      if (!member) return errorResponse(403, "Join this project before editing it.");
+      const body = await readJson(request);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const description = typeof body.description === "string" ? body.description.trim() : "";
+      if (name.length < 2 || name.length > 100 || description.length > 500) {
+        return errorResponse(400, "Project names must be 2-100 characters and descriptions no more than 500 characters.");
+      }
+      await database.prepare("UPDATE projects SET name = ?, description = ? WHERE id = ?").run(name, description, projectId);
+    } else {
+      if (Number(project.createdById) !== Number(user.id)) {
+        return errorResponse(403, "Only the person who created this project can delete it.");
+      }
+      await database.transaction(async transaction => {
+        await transaction.prepare("DELETE FROM tasks WHERE project_id = ?").run(projectId);
+        await transaction.prepare("DELETE FROM project_members WHERE project_id = ?").run(projectId);
+        await transaction.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
+      });
+    }
+    await publishTeam(database);
+    return jsonResponse(200, { projects: await projectSnapshot(database, user.id) });
+  }
   const projectMembershipRoute = url.pathname.match(/^\/api\/projects\/(\d+)\/(join|leave)$/);
   if (request.method === "POST" && projectMembershipRoute) {
     const projectId = Number(projectMembershipRoute[1]);
@@ -1053,6 +1100,7 @@ async function handleApi(request, url, database, env) {
     return jsonResponse(200, await workDaySummary(database, user.id, todayKey(env)));
   }
   if (request.method === "POST" && url.pathname === "/api/work/start") {
+    await closeStaleWorkSessions(database, user.id, todayKey(env), env.APP_TIMEZONE || "Asia/Colombo");
     const current = await database.prepare("SELECT id FROM work_sessions WHERE user_id = ? AND ended_at IS NULL").get(user.id);
     const leave = await database.prepare("SELECT 1 FROM leave_days WHERE user_id = ? AND work_date = ?").get(user.id, todayKey(env));
     if (leave) return errorResponse(409, "You are marked as on leave today. Clear your leave status before starting work.");

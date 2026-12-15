@@ -433,7 +433,7 @@ function teamOverviewRow(person) {
   const status = person.onLeave ? "On leave" : person.availabilityStatus === "On a short break" ? "On a short break" : person.online ? person.workStartedAt ? "Working" : "Online" : "Offline";
   return `<button class="team-overview-row" type="button" data-member-id="${person.id}">
     ${avatar(person.initials, person.color, person.avatar)}
-    <span class="team-overview-copy"><strong>${escapeHTML(person.name)}</strong><small>${escapeHTML(person.currentTask || person.projects || "No current work shared")}</small></span>
+    <span class="team-overview-copy"><strong>${escapeHTML(person.name)}</strong><small>${escapeHTML(currentWorkText(person, "No current work shared"))}</small></span>
     <span class="team-presence ${presenceClass}">${status}</span>
     <strong class="team-overview-hours">${Number(person.todayHours || 0).toFixed(1)}h</strong>
   </button>`;
@@ -527,7 +527,7 @@ function renderTasks() {
 function renderProjects() {
   return `${heading("Projects", "Stay on top of the work your team is doing together.", `<button class="button button-primary" data-action="add-project">＋ New project</button>`)}
     <div class="project-grid">${state.projects.length ? state.projects.map((project, index) => `<article class="project-card" data-search="${escapeHTML(`${project.name} ${project.description}`.toLowerCase())}">
-      <div class="project-top"><span class="project-mark">${["✦", "◉", "▣"][index % 3]}</span><span class="project-status">● ${escapeHTML(project.status)}</span></div>
+      <div class="project-top"><span class="project-mark">${["✦", "◉", "▣"][index % 3]}</span><span class="project-tools">${project.isMember ? `<button class="mini-action" data-edit-project="${project.id}" aria-label="Edit ${escapeHTML(project.name)}">Edit</button>` : ""}${Number(project.createdById) === Number(currentUser.id) ? `<button class="mini-action mini-danger" data-delete-project="${project.id}" aria-label="Delete ${escapeHTML(project.name)}">Delete</button>` : ""}<span class="project-status">● ${escapeHTML(project.status)}</span></span></div>
       <h3>${escapeHTML(project.name)}</h3><p>${escapeHTML(project.description)}</p>
       <div class="project-meta"><span>${project.tasks} tasks · ${project.members.length} members</span><span>${project.progress}% complete</span></div><div class="progress-track"><div class="progress-fill" style="width:${project.progress}%"></div></div>
       <div class="project-members">${project.members.slice(0, 6).map(member => {
@@ -830,7 +830,7 @@ function renderTeam() {
       <div class="team-detail"><span>Work time today</span><strong>${Number(person.todayHours || 0).toFixed(1)}h</strong></div>
       <div class="team-detail"><span>Start / end</span><strong>${escapeHTML(sessions || "No work session")}</strong></div>
       <div class="team-current-work"><strong>Projects</strong><span>${escapeHTML(memberProjectNames(person).join(", ") || "Not shared yet")}</span></div>
-      <div class="team-current-work"><strong>Working on now</strong><span>${escapeHTML(person.currentTask || "Not shared yet")}</span></div>
+      <div class="team-current-work"><strong>Working on now</strong><span>${escapeHTML(currentWorkText(person, "Not shared yet"))}</span></div>
       ${person.onLeave && person.leaveNote ? `<div class="leave-note" style="margin-top:9px">${escapeHTML(person.leaveNote)}</div>` : ""}
       <div class="team-report">${person.report ? escapeHTML(person.report) : "No daily report submitted yet."}</div></article>`;
   }).join("")}</div>`;
@@ -856,7 +856,7 @@ function showMemberDetails(id) {
   document.getElementById("member-detail-heading").textContent = person.name;
   document.getElementById("member-detail-content").innerHTML = `<div class="member-detail-status">${avatar(person.initials, person.color, person.avatar)}<span class="team-presence ${presenceClass}">${presenceText}</span><strong>${Number(person.todayHours || 0).toFixed(1)} hours today</strong></div>
     <section class="member-detail-section"><h3>Projects</h3>${projects.length ? `<div class="member-project-tags">${projects.map(project => `<span>${escapeHTML(project)}</span>`).join("")}</div>` : `<p>Projects have not been shared yet.</p>`}</section>
-    <section class="member-detail-section"><h3>Currently working on</h3><p>${escapeHTML(person.currentTask || "No current task shared.")}</p></section>
+    <section class="member-detail-section"><h3>Currently working on</h3><p>${escapeHTML(currentWorkText(person, "No current task shared."))}</p></section>
     <section class="member-detail-section"><h3>Today’s work sessions</h3>${sessions || `<p>No work sessions recorded today.</p>`}</section>
     <section class="member-detail-section"><h3>Today’s report</h3><p class="team-report">${escapeHTML(person.report || "No daily report submitted yet.")}</p></section>
     ${person.onLeave && person.leaveNote ? `<p class="leave-note">${escapeHTML(person.leaveNote)}</p>` : ""}`;
@@ -947,9 +947,23 @@ function openTaskDialog(projectId = null) {
   updateTaskAssignees(projectSelect.value);
   document.getElementById("task-project-help").hidden = state.projects.some(project => project.isMember);
 }
+function currentWorkText(person, fallback = "") {
+  const project = String(person.projects || "").trim();
+  const task = String(person.currentTask || "").trim();
+  if (project && task) return `${project} · ${task}`;
+  return task || project || fallback;
+}
 function openCurrentWorkDialog() {
   const form = document.getElementById("current-work-form");
-  form.elements.projects.value = currentUser.projects || "";
+  const selected = String(currentUser.projects || "").trim();
+  const option = name => `<option value="${escapeHTML(name)}"${name === selected ? " selected" : ""}>${escapeHTML(name)}</option>`;
+  const mine = state.projects.filter(project => project.isMember).map(project => project.name);
+  const others = state.projects.filter(project => !project.isMember).map(project => project.name);
+  const known = new Set([...mine, ...others]);
+  document.getElementById("current-work-project").innerHTML = `<option value="">No project selected</option>`
+    + (selected && !known.has(selected) ? `<optgroup label="Previously shared">${option(selected)}</optgroup>` : "")
+    + (mine.length ? `<optgroup label="Your projects">${mine.map(option).join("")}</optgroup>` : "")
+    + (others.length ? `<optgroup label="Other projects">${others.map(option).join("")}</optgroup>` : "");
   form.elements.currentTask.value = currentUser.currentTask || "";
   document.getElementById("current-work-dialog").showModal();
 }
@@ -1317,13 +1331,53 @@ function saveTimerSession() {
   openDialog("time-dialog");
   document.querySelector("#time-form [name=hours]").value = String(Math.max(.25, hours));
 }
-async function addProject(form) {
-  const values = new FormData(form);
+function openProjectDialog(projectId = null) {
+  const form = document.getElementById("project-form");
+  const project = projectId ? state.projects.find(item => item.id === Number(projectId)) : null;
+  form.reset();
+  form.elements.projectId.value = project ? String(project.id) : "";
+  form.elements.name.value = project ? project.name : "";
+  form.elements.description.value = project ? project.description : "";
+  document.getElementById("project-dialog-title").textContent = project ? "Edit project" : "Create a project";
+  document.getElementById("project-dialog-submit").textContent = project ? "Save changes" : "Create project";
+  document.getElementById("project-dialog-note").textContent = project
+    ? "Changes are shown to everyone on the team."
+    : "Everyone on the team can see this project. You will join it automatically; teammates can join or leave at any time.";
+  openDialog("project-dialog");
+}
+function openDeleteProjectDialog(projectId) {
+  const project = state.projects.find(item => item.id === Number(projectId));
+  if (!project) return;
+  const form = document.getElementById("delete-project-form");
+  form.elements.projectId.value = String(project.id);
+  document.getElementById("delete-project-title").textContent = `Delete “${project.name}”?`;
+  document.getElementById("delete-project-note").textContent = project.tasks
+    ? `This also deletes its ${project.tasks} task${project.tasks === 1 ? "" : "s"} for everyone on the team. This cannot be undone.`
+    : "The project is removed for everyone on the team. This cannot be undone.";
+  openDialog("delete-project-dialog");
+}
+async function deleteProject(form) {
   const submitButton = form.querySelector('button[value="default"]');
   submitButton.disabled = true;
   try {
-    await apiRequest("/api/projects", {
-      method: "POST",
+    await apiRequest(`/api/projects/${Number(form.elements.projectId.value)}`, { method: "DELETE" });
+    document.getElementById("delete-project-dialog").close();
+    await refreshSharedData();
+    showToast("Project deleted.");
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+async function addProject(form) {
+  const values = new FormData(form);
+  const submitButton = form.querySelector('button[value="default"]');
+  const projectId = Number(values.get("projectId")) || null;
+  submitButton.disabled = true;
+  try {
+    await apiRequest(projectId ? `/api/projects/${projectId}` : "/api/projects", {
+      method: projectId ? "PATCH" : "POST",
       body: JSON.stringify({
         name: String(values.get("name") || "").trim(),
         description: String(values.get("description") || "").trim()
@@ -1332,7 +1386,7 @@ async function addProject(form) {
     form.reset();
     document.getElementById("project-dialog").close();
     await refreshSharedData();
-    showToast("Project shared with the team. You joined automatically.");
+    showToast(projectId ? "Project updated." : "Project shared with the team. You joined automatically.");
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -1496,7 +1550,7 @@ document.addEventListener("click", event => {
   }
   else if (action === "add-time") openDialog("time-dialog");
   else if (action === "edit-work-status") openCurrentWorkDialog();
-  else if (action === "add-project") openDialog("project-dialog");
+  else if (action === "add-project") openProjectDialog();
   else if (action === "create-project-from-task") {
     document.getElementById("task-dialog").close();
     openDialog("project-dialog");
@@ -1516,6 +1570,10 @@ document.addEventListener("click", event => {
   if (completeButton) toggleTask(completeButton.dataset.complete);
   const joinButton = event.target.closest("[data-join-project]");
   if (joinButton) changeProjectMembership(joinButton.dataset.joinProject, "join");
+  const editProjectButton = event.target.closest("[data-edit-project]");
+  if (editProjectButton) openProjectDialog(editProjectButton.dataset.editProject);
+  const deleteProjectButton = event.target.closest("[data-delete-project]");
+  if (deleteProjectButton) openDeleteProjectDialog(deleteProjectButton.dataset.deleteProject);
   const leaveProjectButton = event.target.closest("[data-leave-project]");
   if (leaveProjectButton) changeProjectMembership(leaveProjectButton.dataset.leaveProject, "leave");
   const projectTaskButton = event.target.closest("[data-project-task]");
@@ -1631,6 +1689,10 @@ document.getElementById("task-form").addEventListener("submit", event => {
 document.getElementById("project-form").addEventListener("submit", event => {
   event.preventDefault();
   addProject(event.currentTarget);
+});
+document.getElementById("delete-project-form").addEventListener("submit", event => {
+  event.preventDefault();
+  deleteProject(event.currentTarget);
 });
 document.getElementById("task-project").addEventListener("change", event => {
   updateTaskAssignees(event.currentTarget.value);

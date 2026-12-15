@@ -98,13 +98,26 @@
     <dialog id="project-dialog" class="form-dialog">
       <form method="dialog" id="project-form">
         <div class="dialog-heading">
-          <div><span class="eyebrow">SHARED PROJECT</span><h2>Create a project</h2></div>
+          <div><span class="eyebrow">SHARED PROJECT</span><h2 id="project-dialog-title">Create a project</h2></div>
           <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
         </div>
+        <input type="hidden" name="projectId">
         <label>Project name<input name="name" required minlength="2" maxlength="100" placeholder="e.g. Website refresh"></label>
         <label>Description<textarea name="description" maxlength="500" rows="3" placeholder="What is this project about?"></textarea></label>
-        <p class="form-note">Everyone on the team can see this project. You will join it automatically; teammates can join or leave at any time.</p>
-        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Create project</button></div>
+        <p class="form-note" id="project-dialog-note">Everyone on the team can see this project. You will join it automatically; teammates can join or leave at any time.</p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default" id="project-dialog-submit">Create project</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="delete-project-dialog" class="form-dialog">
+      <form method="dialog" id="delete-project-form">
+        <div class="dialog-heading">
+          <div><span class="eyebrow">DELETE PROJECT</span><h2 id="delete-project-title">Delete this project?</h2></div>
+          <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
+        </div>
+        <input type="hidden" name="projectId">
+        <p class="form-note" id="delete-project-note"></p>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-danger" value="default">Delete project</button></div>
       </form>
     </dialog>
 
@@ -170,7 +183,7 @@
           <div><span class="eyebrow">TEAM STATUS</span><h2>Update your current work</h2></div>
           <button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button>
         </div>
-        <label>Projects<input name="projects" maxlength="300" placeholder="e.g. Website refresh, Client portal"></label>
+        <label>Project<select name="projects" id="current-work-project"></select></label>
         <label>What are you working on now?<textarea name="currentTask" maxlength="500" rows="4" placeholder="Describe your current task"></textarea></label>
         <p class="form-note">This information is shared with your teammates on the home page and Team page.</p>
         <div class="dialog-actions"><button class="button button-quiet" type="button" data-dialog-close>Cancel</button><button class="button button-primary" value="default">Save status</button></div>
